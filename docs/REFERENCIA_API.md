@@ -16,18 +16,18 @@ Esta página resume os pontos públicos que um app normalmente usa. Para configu
 
 Os IDs são estáveis e podem ser usados em `ReaderRegistry.create(...)` e `ReaderManager.findById(...)`:
 
-| ID          | Leitor                 |
-| ----------- | ---------------------- |
-| `C72`       | Chainway C72           |
-| `P80`       | Chainway P80           |
-| `CF-H301`   | CF-H301                |
-| `IH25`      | Honeywell IH25         |
-| `ZEBRA`     | Zebra                  |
-| `TSL1128`   | TSL1128                |
-| `X714`      | UBX X714               |
-| `XR2`       | XR2                    |
+| ID          | Leitor                  |
+| ----------- | ----------------------- |
+| `C72`       | Chainway C72            |
+| `P80`       | Chainway P80            |
+| `CF-H301`   | CF-H301                 |
+| `IH25`      | Honeywell IH25          |
+| `ZEBRA`     | Zebra                   |
+| `TSL1128`   | TSL1128                 |
+| `X714`      | UBX X714                |
+| `XR2`       | XR2                     |
 | `NEWLAND`   | Newland AIDC (SDK 13.1) |
-| `SIMULATOR` | Simulador sem hardware |
+| `SIMULATOR` | Simulador sem hardware  |
 
 ```kotlin
 val todos: List<IRfidReader> = ReaderRegistry.createAll()
@@ -110,7 +110,7 @@ Cada leitor anuncia `connectionOptions` e `capabilities`. A capability `usesKeyE
 - `txPower`: potência em dBm (padrão 30).
 - `session`: sessão Gen2 (0 a 3; padrão 1).
 - `rssiFilter`: RSSI mínimo configurável no leitor (padrão -120).
-- `inventoryMode`: `EPC_ONLY`, `EPC_TID` ou `EPC_TID_USER` (padrão `EPC_TID`).
+- `inventoryMode`: `EPC_ONLY`, `EPC_TID` ou `EPC_TID_USER` (padrão `EPC_TID`). Em modos com TID, tags sem TID não são publicadas (`InventoryMode.accepts(tid)`).
 - `region`: região RF; padrão -1 (usar valor padrão do hardware quando aplicável).
 
 Os leitores podem ter limites e suporte diferentes. Confira o retorno booleano de `applyConfig()`; a configuração unificada não garante que todo hardware implemente todos os campos.

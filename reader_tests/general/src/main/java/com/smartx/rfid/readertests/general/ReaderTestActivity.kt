@@ -85,7 +85,6 @@ class ReaderTestActivity : Activity() {
     private var lastKey = "-"
     private var lastTag = "-"
     private var wasInventorying = false
-    private var modeForced = false
 
     private val logLines = ArrayDeque<String>()
     private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
@@ -101,6 +100,7 @@ class ReaderTestActivity : Activity() {
     private lateinit var rssiField: EditText
     private lateinit var regionField: EditText
     private lateinit var sessionSpinner: Spinner
+    private lateinit var modeSpinner: Spinner
     private lateinit var readButton: Button
     private lateinit var connPill: TextView
     private lateinit var readPill: TextView
@@ -197,16 +197,6 @@ class ReaderTestActivity : Activity() {
                     showConfig(s.config)
                 } else if (!s.isConnected) {
                     shownConfig = null
-                    modeForced = false
-                }
-                // Modo de inventário padrão do app de teste: sempre EPC + TID
-                if (s.isConnected && !modeForced && s.config.inventoryMode != ReaderConfig.InventoryMode.EPC_TID) {
-                    modeForced = true
-                    val forced = s.config.copy(inventoryMode = ReaderConfig.InventoryMode.EPC_TID)
-                    launch {
-                        val ok = manager.applyConfig(forced)
-                        log(if (ok) "Modo EPC_TID aplicado" else "Falha ao aplicar modo EPC_TID")
-                    }
                 }
             }
         }
@@ -273,7 +263,11 @@ class ReaderTestActivity : Activity() {
             rssiFilter = rssiField.text.toString().toIntOrNull() ?: base.rssiFilter,
             region = regionField.text.toString().toIntOrNull() ?: base.region,
             session = sessionSpinner.selectedItemPosition.coerceAtLeast(0),
-            inventoryMode = ReaderConfig.InventoryMode.EPC_TID
+            inventoryMode = if (modeSpinner.selectedItemPosition == MODE_EPC_ONLY) {
+                ReaderConfig.InventoryMode.EPC_ONLY
+            } else {
+                ReaderConfig.InventoryMode.EPC_TID
+            }
         )
         uiScope.launch {
             val ok = manager.applyConfig(config)
@@ -379,6 +373,9 @@ class ReaderTestActivity : Activity() {
         rssiField.setText(config.rssiFilter.toString())
         regionField.setText(config.region.toString())
         sessionSpinner.setSelection(config.session.coerceIn(0, 3))
+        modeSpinner.setSelection(
+            if (config.inventoryMode == ReaderConfig.InventoryMode.EPC_ONLY) MODE_EPC_ONLY else MODE_EPC_TID
+        )
     }
 
     // ---------------------------------------------------------------------
@@ -510,16 +507,17 @@ class ReaderTestActivity : Activity() {
             )
         )
 
-        // Configuração (o modo de inventário é sempre EPC + TID)
+        // Configuração (modo de leitura padrão: EPC + TID)
         powerField = numberField()
         rssiField = numberField()
         regionField = numberField()
         sessionSpinner = spinner { }.also { it.setItems(listOf("S0", "S1", "S2", "S3"), 1) }
+        modeSpinner = spinner { }.also { it.setItems(listOf("EPC + TID", "Somente EPC"), MODE_EPC_TID) }
         content.addView(
             card(
-                "CONFIGURAÇÃO  ·  EPC + TID",
+                "CONFIGURAÇÃO",
                 row(labeled("Potência (dBm)", powerField), labeled("RSSI mín.", rssiField), labeled("Região", regionField)),
-                row(labeled("Sessão", boxed(sessionSpinner))),
+                row(labeled("Sessão", boxed(sessionSpinner)), labeled("Modo de leitura", boxed(modeSpinner))),
                 button("APLICAR CONFIGURAÇÃO", COLOR_SECONDARY) { applyConfig() }.also {
                     it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                         .apply { setMargins(dp(3), dp(6), dp(3), dp(3)) }
@@ -737,6 +735,8 @@ class ReaderTestActivity : Activity() {
     private companion object {
         const val MAX_LOG_LINES = 300
         const val MAX_TAGS_SHOWN = 15
+        const val MODE_EPC_TID = 0
+        const val MODE_EPC_ONLY = 1
         const val REQUEST_BLE = 1001
 
         val COLOR_HEADER = 0xFF0D1B2A.toInt()

@@ -49,6 +49,7 @@ class P80Reader : IRfidReader {
 
     private var rfid: RFIDWithUHFUART? = null
     private var _isInventorying = false
+    @Volatile private var inventoryMode = ReaderConfig.InventoryMode.EPC_TID
 
     private val _tagChannel = MutableSharedFlow<RfidTag>(extraBufferCapacity = 64)
     override val tagFlow: Flow<RfidTag> = _tagChannel.asSharedFlow()
@@ -95,10 +96,13 @@ class P80Reader : IRfidReader {
         val r = rfid ?: return false
         r.setInventoryCallback(object : IUHFInventoryCallback {
             override fun callback(info: UHFTAGInfo) {
+                val tid = info.getTid() ?: ""
+                // No modo EPC+TID o SDK devolve ambos na mesma leitura; sem TID, a tag é descartada.
+                if (!inventoryMode.accepts(tid)) return
                 val tag = RfidTag(
                     epc = info.getEPC() ?: "",
                     rssi = info.getRssi() ?: "",
-                    tid = info.getTid() ?: ""
+                    tid = if (inventoryMode.readsTid) tid else ""
                 )
                 _tagChannel.tryEmit(tag)
             }
@@ -144,6 +148,7 @@ class P80Reader : IRfidReader {
             ReaderConfig.InventoryMode.EPC_TID -> r.setEPCAndTIDMode()
             ReaderConfig.InventoryMode.EPC_TID_USER -> r.setEPCAndTIDUserMode(0, 4)
         }
+        if (success) inventoryMode = config.inventoryMode
 
         // Session Gen2
         val gen2 = r.getGen2()
@@ -167,6 +172,7 @@ class P80Reader : IRfidReader {
         ReaderConfig(
             txPower = power,
             session = gen2?.getQuerySession() ?: 1,
+            inventoryMode = inventoryMode,
             region = r.getFrequencyMode().takeIf { it >= 0 } ?: 0x02
         )
     }

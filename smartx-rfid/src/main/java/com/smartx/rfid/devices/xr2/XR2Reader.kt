@@ -41,17 +41,27 @@ class XR2Reader : IRfidReader {
 
     // Potência em dBm — cacheada pois o SDK não expõe getPower() de forma confiável
     private var cachedPower: Int = 30
-    private var cachedQueryMode: Int = 1 // 1 = EPC+TID
+    @Volatile private var cachedQueryMode: Int = 1 // 1 = EPC+TID
+
+    private val inventoryMode: ReaderConfig.InventoryMode
+        get() = when (cachedQueryMode) {
+            0 -> ReaderConfig.InventoryMode.EPC_ONLY
+            2 -> ReaderConfig.InventoryMode.EPC_TID_USER
+            else -> ReaderConfig.InventoryMode.EPC_TID
+        }
 
     private val tagCallback = object : IRfidCallback {
         override fun onInventoryTag(epc: String?, tid: String?, rssi: String?) {
             if (epc.isNullOrBlank()) return
+            // Modo EPC+TID: o SDK entrega EPC e TID na mesma leitura; sem TID, a tag é descartada.
+            val mode = inventoryMode
+            if (!mode.accepts(tid)) return
             // SDK entrega RSSI com offset 128 (ex: 73 → 73-128 = -55 dBm)
             val rssiDbm = rssi?.trim()?.toIntOrNull()?.let { "${it - 128}" } ?: (rssi?.trim() ?: "")
             _tagChannel.tryEmit(
                 RfidTag(
                     epc = epc.trim(),
-                    tid = tid?.trim() ?: "",
+                    tid = if (mode.readsTid) tid?.trim() ?: "" else "",
                     rssi = rssiDbm
                 )
             )
@@ -179,12 +189,7 @@ class XR2Reader : IRfidReader {
 
     override suspend fun readConfig(): ReaderConfig = withContext(Dispatchers.IO) {
         // SDK não expõe getOutputPower() — retorna valores cacheados
-        val mode = when (cachedQueryMode) {
-            0    -> ReaderConfig.InventoryMode.EPC_ONLY
-            2    -> ReaderConfig.InventoryMode.EPC_TID_USER
-            else -> ReaderConfig.InventoryMode.EPC_TID
-        }
-        ReaderConfig(txPower = cachedPower, inventoryMode = mode)
+        ReaderConfig(txPower = cachedPower, inventoryMode = inventoryMode)
     }
 
     override fun onTriggerPressed(): Boolean {

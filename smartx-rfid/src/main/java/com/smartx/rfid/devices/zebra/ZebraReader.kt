@@ -22,6 +22,9 @@ import com.zebra.rfid.api3.RfidEventsListener
 import com.zebra.rfid.api3.RfidReadEvents
 import com.zebra.rfid.api3.RfidStatusEvents
 import com.zebra.rfid.api3.TagData
+import com.zebra.rfid.api3.ACCESS_OPERATION_CODE
+import com.zebra.rfid.api3.ACCESS_OPERATION_STATUS
+import com.zebra.rfid.api3.MEMORY_BANK
 import com.zebra.rfid.api3.AntennaInfo
 import com.zebra.rfid.api3.ENUM_TRANSPORT
 import com.zebra.rfid.api3.InvalidUsageException
@@ -79,6 +82,36 @@ class ZebraReader : IRfidReader {
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var _isInventorying = false
 
+    @Volatile private var inventoryMode = ReaderConfig.InventoryMode.EPC_TID
+
+    /** true se a sequência de leitura do TID foi configurada no leitor (inventário com TID inline). */
+    @Volatile private var tidSequenceReady = false
+
+    /** true se o inventário em andamento foi iniciado por performSequence (EPC+TID). */
+    @Volatile private var sequenceInventory = false
+
+    /**
+     * Configura o leitor para ler EPC+TID no mesmo inventário: a operação de leitura do banco TID
+     * entra na sequência de acesso e roda para cada tag inventariada. Sem [enable], limpa a sequência.
+     */
+    private fun configureTidSequence(reader: RFIDReader, enable: Boolean): Boolean {
+        return try {
+            val seq = reader.Actions.TagAccess.OperationSequence
+            try { seq.deleteAll() } catch (_: Exception) {}
+            if (enable) {
+                val op = seq.Operation()
+                op.setAccessOperationCode(ACCESS_OPERATION_CODE.ACCESS_OPERATION_READ)
+                op.ReadAccessParams.setMemoryBank(MEMORY_BANK.MEMORY_BANK_TID)
+                op.ReadAccessParams.setOffset(0)
+                op.ReadAccessParams.setCount(0) // 0 = banco TID inteiro
+                seq.add(op)
+            }
+            true
+        } catch (e: Throwable) {
+            Log.w(TAG, "Sequência de leitura do TID indisponível: ${e.message}")
+            false
+        }
+    }
     private val eventsListener = object : RfidEventsListener {
         override fun eventReadNotify(e: RfidReadEvents?) {
             try {
@@ -105,9 +138,15 @@ class ZebraReader : IRfidReader {
                             Log.w(TAG, "Low RSSI for $epc: $rssiNum dBm — tag translation may fail at low power")
                         }
 
-                        Log.d(TAG, "Tag read: epc=$epc rssi=$rssiStr")
+                        // Modo EPC+TID: o TID chega na mesma leitura (sequência de acesso). Sem TID, a tag
+                        // é descartada. Se o leitor não suporta a sequência, cai para EPC.
+                        val mode = inventoryMode
+                        val tid = if (mode.readsTid) extractTid(t) else ""
+                        if (mode.readsTid && tidSequenceReady && !mode.accepts(tid)) continue
 
-                        val tagObj = RfidTag(epc = epc, rssi = rssiStr, tid = "")
+                        Log.d(TAG, "Tag read: epc=$epc tid=$tid rssi=$rssiStr")
+
+                        val tagObj = RfidTag(epc = epc, rssi = rssiStr, tid = tid)
 
                         // Try non-suspending emit first; if buffer full, launch coroutine to suspend and emit
                         val emitted = _tagChannel.tryEmit(tagObj)
@@ -262,8 +301,15 @@ class ZebraReader : IRfidReader {
                 try { reader.Config.setOperatingMode(com.zebra.rfid.api3.ENUM_OPERATING_MODE.INVENTORY_MODE) } catch (_: Exception) {}
 
                 try {
-                    reader.Actions.Inventory.perform(null, null, antennaInfo)
+                    if (inventoryMode.readsTid && tidSequenceReady) {
+                        reader.Actions.TagAccess.OperationSequence.performSequence(null, null, antennaInfo)
+                        sequenceInventory = true
+                    } else {
+                        sequenceInventory = false
+                        reader.Actions.Inventory.perform(null, null, antennaInfo)
+                    }
                 } catch (e: Exception) {
+                    if (sequenceInventory) throw e
                     // fallback to no-arg perform if signature differs
                     reader.Actions.Inventory.perform()
                 }
@@ -279,7 +325,9 @@ class ZebraReader : IRfidReader {
     override fun stopInventory(): Boolean {
         try {
             rfidReader?.let { reader ->
-                reader.Actions.Inventory.stop()
+                if (sequenceInventory) reader.Actions.TagAccess.OperationSequence.stopSequence()
+                else reader.Actions.Inventory.stop()
+                sequenceInventory = false
                 _isInventorying = false
                 return true
             }
@@ -291,10 +339,30 @@ class ZebraReader : IRfidReader {
 
     override fun isInventorying(): Boolean = _isInventorying
 
+    /** TID da leitura: dado do banco TID da operação de leitura ou, se houver, o campo TID da tag. */
+    private fun extractTid(t: TagData): String {
+        val fromRead = try {
+            if (t.getOpCode() == ACCESS_OPERATION_CODE.ACCESS_OPERATION_READ &&
+                t.getOpStatus() == ACCESS_OPERATION_STATUS.ACCESS_SUCCESS
+            ) t.getMemoryBankData() else null
+        } catch (_: Exception) { null }
+        val raw = fromRead?.takeIf { it.isNotBlank() }
+            ?: try { t.getTID() } catch (_: Exception) { null }
+        return raw?.replace(" ", "")?.uppercase().orEmpty()
+    }
     override suspend fun applyConfig(config: ReaderConfig): Boolean = withContext(Dispatchers.IO) {
         try {
             // Zebra uses transmit power index; map dBm to nearest index
             val reader = rfidReader ?: return@withContext false
+
+            // Modo de leitura: EPC+TID usa a sequência de acesso (TID lido junto com o EPC); EPC usa o
+            // inventário simples. A mudança vale a partir do próximo startInventory().
+            val wasInventorying = _isInventorying
+            if (wasInventorying) stopInventory()
+            inventoryMode = config.inventoryMode
+            tidSequenceReady = configureTidSequence(reader, config.inventoryMode.readsTid) && config.inventoryMode.readsTid
+            Log.d(TAG, "applyConfig: modo=${config.inventoryMode} sequenciaTid=$tidSequenceReady")
+
             val values = reader.ReaderCapabilities.getTransmitPowerLevelValues()
             Log.d(TAG, "applyConfig: available transmitPower values: ${values?.joinToString(", ")}")
             if (values != null && values.isNotEmpty()) {
@@ -367,6 +435,7 @@ class ZebraReader : IRfidReader {
             } catch (ex: Exception) {
                 Log.e(TAG, "applyConfig: session mapping failed", ex)
             }
+            if (wasInventorying) startInventory()
             return@withContext true
         } catch (e: Exception) {
             Log.e(TAG, "applyConfig error", e)
@@ -407,7 +476,7 @@ class ZebraReader : IRfidReader {
             } catch (ex: Exception) {
                 Log.d(TAG, "readConfig: could not read singulation control session", ex)
             }
-            return@withContext ReaderConfig(txPower = txDbm, session = sessionResolved)
+            return@withContext ReaderConfig(txPower = txDbm, session = sessionResolved, inventoryMode = inventoryMode)
         } catch (e: Exception) {
             Log.e(TAG, "readConfig error", e)
             return@withContext ReaderConfig()

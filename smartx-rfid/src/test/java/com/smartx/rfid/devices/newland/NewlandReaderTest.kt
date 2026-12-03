@@ -3,6 +3,7 @@ package com.smartx.rfid.devices.newland
 import com.smartx.rfid.core.ConnectionOption
 import com.smartx.rfid.core.ConnectionRequest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,6 +20,15 @@ class NewlandReaderTest {
     fun normalizePower_acceptsDbmAndCentiDbm() {
         assertEquals(26, NewlandReader.normalizePower(26))
         assertEquals(27, NewlandReader.normalizePower(2700))
+    }
+
+    @Test
+    fun hasEmbeddedTid_requiresTidBankAndPositiveLength() {
+        assertTrue(NewlandReader.hasEmbeddedTid("{\"bank\":2,\"startaddr\":0,\"bytecnt\":12}"))
+        assertFalse(NewlandReader.hasEmbeddedTid("{\"bank\":1,\"bytecnt\":12}"))
+        assertFalse(NewlandReader.hasEmbeddedTid("{\"bank\":2,\"bytecnt\":0}"))
+        assertFalse(NewlandReader.hasEmbeddedTid("not-json"))
+        assertFalse(NewlandReader.hasEmbeddedTid(null))
     }
 
     @Test

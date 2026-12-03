@@ -32,6 +32,18 @@ class TagCollectorTest {
     }
 
     @Test
+    fun `later embedded data fills missing tid without discarding it on partial reads`() = runTest {
+        val collector = TagCollector(backgroundScope)
+        collector.add(RfidTag(epc = "E200", readCount = 1))
+        collector.add(RfidTag(epc = "E200", tid = "E2801191", readCount = 1))
+        collector.add(RfidTag(epc = "E200", readCount = 1))
+
+        val saved = collector.snapshot().single()
+        assertEquals("E2801191", saved.tid)
+        assertEquals(3, saved.readCount)
+    }
+
+    @Test
     fun `filter rejects by prefix and rssi`() = runTest {
         val collector = TagCollector(backgroundScope)
         collector.filter = TagFilter(prefixes = listOf("e2"), minRssi = -70)

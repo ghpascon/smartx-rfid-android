@@ -82,6 +82,9 @@ class TagCollector(
                 existing.copy(
                     readCount = existing.readCount + 1,
                     rssi = tag.rssi,
+                    tid = tag.tid.ifBlank { existing.tid },
+                    user = tag.user.ifBlank { existing.user },
+                    antenna = tag.antenna,
                     timestamp = tag.timestamp
                 )
             }

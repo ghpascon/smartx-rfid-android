@@ -20,5 +20,18 @@ data class ReaderConfig(
     /** Região de trabalho RF (usado pelo C72; -1 = usar padrão do hardware) */
     val region: Int = -1
 ) {
-    enum class InventoryMode { EPC_ONLY, EPC_TID, EPC_TID_USER }
+    /**
+     * - `EPC_ONLY`: cada leitura traz só o EPC.
+     * - `EPC_TID`: cada leitura traz EPC e TID juntos; tags sem TID não são publicadas.
+     * - `EPC_TID_USER`: como `EPC_TID`, acrescentando a memória USER quando o leitor suporta.
+     */
+    enum class InventoryMode {
+        EPC_ONLY, EPC_TID, EPC_TID_USER;
+
+        /** true se este modo exige o TID em cada leitura. */
+        val readsTid: Boolean get() = this != EPC_ONLY
+
+        /** true se uma leitura com o [tid] informado pode ser publicada neste modo. */
+        fun accepts(tid: String?): Boolean = !readsTid || !tid.isNullOrBlank()
+    }
 }

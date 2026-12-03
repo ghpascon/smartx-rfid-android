@@ -122,9 +122,9 @@ Alternativa à linha `uses-sdk`: usar `minSdk 29` no app.
 
 A biblioteca já declara no próprio manifesto (e o Gradle as inclui no app): `INTERNET`, `BLUETOOTH`, `BLUETOOTH_ADMIN`, `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN` e `ACCESS_FINE_LOCATION` (esta só até a API 30).
 
-| Tipo de leitor                                  | Permissão em runtime?                                                                             |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Integrado (C72, P80, XR2, NEWLAND) e `SIMULATOR` | Não                                                                                               |
+| Tipo de leitor                                           | Permissão em runtime?                                                                             |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Integrado (C72, P80, XR2, NEWLAND) e `SIMULATOR`         | Não                                                                                               |
 | Bluetooth (IH25, ZEBRA, TSL1128, X714, CF-H301, NEWLAND) | Sim: `BLUETOOTH_SCAN` e `BLUETOOTH_CONNECT` no Android 12+; localização no Android 11 ou anterior |
 
 A solicitação em runtime está no [passo 5.3](#53-leitor-bluetooth).
@@ -407,7 +407,20 @@ lifecycleScope.launch {
 }
 ```
 
-Nem todo hardware suporta todos os campos; confira o retorno de `applyConfig()`. O parâmetro `region` só vale para o C72 (`-1` usa o padrão do hardware). Quando o leitor está em `EPC_TID`, o TID chega no campo `tid` da tag.
+Nem todo hardware suporta todos os campos; confira o retorno de `applyConfig()`. O parâmetro `region` só vale para o C72 (`-1` usa o padrão do hardware).
+
+**Modo de leitura (`inventoryMode`)**: todos os leitores aceitam `EPC_ONLY` (só o EPC) e `EPC_TID` (EPC e TID). Em `EPC_TID` o TID chega no campo `tid` na mesma leitura do EPC e a tag que não devolve o TID **não é publicada**; em `EPC_ONLY` o `tid` fica vazio. Como cada SDK entrega isso:
+
+| Leitor   | `EPC_ONLY`              | `EPC_TID`                                                                                                                                |
+| -------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| C72, P80 | `setEPCMode()`          | `setEPCAndTIDMode()` (TID na mesma leitura)                                                                                              |
+| XR2      | `setQueryMode(0)`       | `setQueryMode(1)`                                                                                                                        |
+| IH25     | `read(option)`          | `read(TID_BANK, option)` (TID anexado à leitura)                                                                                         |
+| ZEBRA    | inventário simples      | sequência de acesso com leitura do banco TID (se o leitor não suportar, cai para EPC)                                                    |
+| TSL1128  | Fast ID desligado       | Fast ID ligado                                                                                                                           |
+| NEWLAND  | dado embutido desligado | dado embutido = banco TID (12 bytes)                                                                                                     |
+| CF-H301  | inventário do EPC       | o inventário com TID do protocolo devolve o TID no lugar do EPC; por isso o TID é lido internamente e a tag só é publicada com EPC e TID |
+| X714     | ignora o TID da linha   | descarta linhas sem TID (filtro no app)                                                                                                  |
 
 ### 8.2 Filtro de tags no app
 
@@ -603,6 +616,6 @@ Inclua `"SIMULATOR"` na lista de leitores, conecte e inicie a leitura. O simulad
 | BLE não encontra dispositivos                        | Bluetooth ligado, permissões de manifesto e de runtime concedidas, e o scan coletado dentro de uma coroutine.          |
 | `connect()` retorna `false`                          | Veja `manager.state.value.lastError` e `manager.connectionLog`; confirme que o leitor está ligado e próximo.           |
 | Tags não aparecem                                    | Leitor conectado, `startInventory()` retornou `true`, filtro `TagFilter` não está descartando tudo, potência adequada. |
-| Gatilho físico não inicia a leitura                  | Em C72/P80/XR2/NEWLAND, confirme o `dispatchKeyEvent`; veja o `keyCode` recebido no Logcat (tag `ReaderManager`).              |
+| Gatilho físico não inicia a leitura                  | Em C72/P80/XR2/NEWLAND, confirme o `dispatchKeyEvent`; veja o `keyCode` recebido no Logcat (tag `ReaderManager`).      |
 | Configuração não aplicada                            | O hardware pode não suportar todos os campos; verifique o retorno de `applyConfig()`.                                  |
 | Aparelho sem permissão de Bluetooth no Android 12+   | `BLUETOOTH_SCAN` e `BLUETOOTH_CONNECT` precisam ser concedidas em runtime (`BlePermissions.missing(context)`).         |

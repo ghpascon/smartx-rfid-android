@@ -64,6 +64,11 @@ class Tsl1128Reader : IRfidReader {
     @Volatile private var cachedPower: Int = POWER_MAX
     @Volatile private var cachedSession: Int = 0   // Session 0: tags always respond (no B-state starvation)
     @Volatile private var continuousScanEnabled = false
+    @Volatile private var inventoryMode = ReaderConfig.InventoryMode.EPC_TID
+
+    /** Fast ID: o leitor devolve o TID junto com o EPC no mesmo round RF. */
+    private val fastId: TriState
+        get() = if (inventoryMode.readsTid) TriState.YES else TriState.NO
 
     // Scope para startInventory/stopInventory (main thread → background)
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -116,18 +121,22 @@ class Tsl1128Reader : IRfidReader {
     private fun onTransponderReceived(transponder: TransponderData) {
         val epc = transponder.epc?.takeIf { it.isNotBlank() } ?: return
         val rssi = transponder.rssi?.toString() ?: ""
-        // InventoryCommand pode retornar TID em firmwares mais recentes via tidData
-        val tid = transponder.tidData
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { HexEncoding.bytesToString(it).replace(" ", "").uppercase() }
-            ?: ""
+        // Com Fast ID o TID vem na mesma resposta; sem TID no modo EPC+TID, a tag é descartada.
+        val tid = if (inventoryMode.readsTid) {
+            transponder.tidData
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { HexEncoding.bytesToString(it).replace(" ", "").uppercase() }
+                ?: ""
+        } else ""
+        if (!inventoryMode.accepts(tid)) return
         _tagChannel.tryEmit(RfidTag(epc = epc, rssi = rssi, tid = tid))
     }
 
-    /** Stampa power e session atuais num objeto InventoryCommand existente. */
+    /** Stampa power, session e Fast ID atuais num objeto InventoryCommand existente. */
     private fun applyParamsToCommand(cmd: InventoryCommand) {
         cmd.setOutputPower(cachedPower.coerceIn(POWER_MIN, POWER_MAX))
         cmd.setQuerySession(sessionToQuerySession(cachedSession))
+        cmd.setUsefastId(fastId)
     }
 
     // =========================================================================
@@ -272,7 +281,7 @@ class Tsl1128Reader : IRfidReader {
                 setOutputPower(cachedPower.coerceIn(POWER_MIN, POWER_MAX))
                 setQuerySession(sessionToQuerySession(cachedSession))
                 setIncludeTransponderRssi(TriState.YES)
-                setUsefastId(TriState.YES)
+                setUsefastId(fastId)
                 setUseAlert(TriState.NO)
                 setTakeNoAction(TriState.YES)   // só configura
             }
@@ -307,6 +316,7 @@ class Tsl1128Reader : IRfidReader {
     override suspend fun applyConfig(config: ReaderConfig): Boolean = withContext(Dispatchers.IO) {
         cachedPower   = config.txPower.coerceIn(POWER_MIN, POWER_MAX)
         cachedSession = config.session
+        inventoryMode = config.inventoryMode
         if (continuousScanEnabled) {
             // Durante scan: apenas atualiza o cache; responseEnded() chama
             // applyParamsToCommand() antes de cada round e já pega os novos valores.
@@ -321,7 +331,7 @@ class Tsl1128Reader : IRfidReader {
                     setOutputPower(cachedPower)
                     setQuerySession(sessionToQuerySession(cachedSession))
                     setIncludeTransponderRssi(TriState.YES)
-                    setUsefastId(TriState.YES)
+                    setUsefastId(fastId)
                     setUseAlert(TriState.NO)
                     setTakeNoAction(TriState.YES)
                 }
@@ -333,7 +343,7 @@ class Tsl1128Reader : IRfidReader {
     }
 
     override suspend fun readConfig(): ReaderConfig =
-        ReaderConfig(txPower = cachedPower, session = cachedSession)
+        ReaderConfig(txPower = cachedPower, session = cachedSession, inventoryMode = inventoryMode)
 
     // =========================================================================
     // Trigger físico — fallback KeyEvent Android (outros dispositivos BT clássico)

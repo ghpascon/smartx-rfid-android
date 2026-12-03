@@ -89,7 +89,7 @@ class X714Reader : IRfidReader {
 
     private var cachedPower: Int = 20
     private var cachedSession: Int = 1
-
+    @Volatile private var inventoryMode = ReaderConfig.InventoryMode.EPC_TID
     /** Buffer para montar linhas de fragmentos BLE */
     private val lineBuffer = StringBuilder()
 
@@ -466,7 +466,11 @@ class X714Reader : IRfidReader {
         val tid  = parts.getOrNull(1)?.trim()?.uppercase() ?: ""
         val rssi = parts.getOrNull(3)?.trim() ?: ""
         if (epc.isBlank()) return
-        _tagChannel.tryEmit(RfidTag(epc = epc, rssi = rssi, tid = tid))
+        // O leitor envia EPC e TID na mesma linha. No modo EPC+TID, linha sem TID é descartada;
+        // no modo EPC o TID é ignorado.
+        val mode = inventoryMode
+        if (!mode.accepts(tid)) return
+        _tagChannel.tryEmit(RfidTag(epc = epc, rssi = rssi, tid = if (mode.readsTid) tid else ""))
     }
 
     // ── Escrita BLE (fila serializada) ────────────────────────────────────────
@@ -658,6 +662,7 @@ class X714Reader : IRfidReader {
         if (session != null) cachedSession = session else { ok = false; sessionDeferred = null }
 
         Log.i(TAG, "applyConfig ok=$ok power=${cachedPower} session=${cachedSession}")
+        inventoryMode = config.inventoryMode
         ok
     }
 
@@ -677,7 +682,7 @@ class X714Reader : IRfidReader {
         sessionDeferred = null
 
         Log.i(TAG, "readConfig power=$power session=$session")
-        ReaderConfig(txPower = power, session = session)
+        ReaderConfig(txPower = power, session = session, inventoryMode = inventoryMode)
     }
 
     // O X714 não tem gatilho físico mapeado no app (usa GPI interno via #in_1)

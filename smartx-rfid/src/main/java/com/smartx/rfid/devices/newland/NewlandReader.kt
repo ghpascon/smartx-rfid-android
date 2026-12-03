@@ -106,6 +106,16 @@ class NewlandReader : IRfidReader {
             return sb.toString()
         }
 
+        /** O SDK Newland pode emitir primeiro um evento EPC sem o dado embutido. */
+        internal fun hasEmbeddedTid(value: String?): Boolean = try {
+            if (value.isNullOrBlank()) false else {
+                val json = JSONObject(value)
+                json.optInt("bank") == BANK_TID && json.optInt("bytecnt") > 0
+            }
+        } catch (_: Exception) {
+            false
+        }
+
         /** O módulo pode informar potência em dBm (26) ou centi-dBm (2600); normaliza para dBm. */
         internal fun normalizePower(raw: Int): Int = if (raw >= 100) raw / 100 else raw
     }
@@ -145,6 +155,8 @@ class NewlandReader : IRfidReader {
     @Volatile private var appContext: Context? = null
     @Volatile private var connectWaiter: CompletableDeferred<Boolean>? = null
     @Volatile private var rssiThreshold: Int = Int.MIN_VALUE
+    @Volatile private var requireTidInInventory = true
+    @Volatile private var missingTidReportLogged = false
     private var receiversRegistered = false
 
     /** Estado original de cada gatilho UHF do sistema, restaurado ao desconectar. */
@@ -215,6 +227,16 @@ class NewlandReader : IRfidReader {
 
             val embedded = info.EmbededData
             val tid = if (embedded != null && info.EmbededDatalen > 0) toHex(embedded, info.EmbededDatalen.toInt()) else ""
+
+            // O firmware/SDK pode enviar um primeiro pacote EPC-only e outro com o dado
+            // embutido. O demo oficial ignora esse primeiro pacote quando TID está habilitado.
+            if (requireTidInInventory && tid.isEmpty()) {
+                if (!missingTidReportLogged) {
+                    missingTidReportLogged = true
+                    log("Evento EPC sem TID ignorado; aguardando o dado embutido da leitura EPC+TID")
+                }
+                continue
+            }
 
             _tagChannel.tryEmit(
                 RfidTag(
@@ -302,6 +324,8 @@ class NewlandReader : IRfidReader {
 
             // Sem isto as tags chegam sem RSSI
             mgr.setParam(K_RSSI, N_RSSI, "1")
+            requireTidInInventory = hasEmbeddedTid(mgr.getParam(K_EMBEDDED, N_EMBEDDED, null))
+            missingTidReportLogged = false
             if (!useBluetooth) configureScanKeys(mgr, app)
             _inventoryState.value = mgr.isInInventory
             _connectionState.value = ReaderConnectionState.CONNECTED
@@ -466,10 +490,14 @@ class NewlandReader : IRfidReader {
                     .put("bank", BANK_TID)
                     .put("startaddr", 0)
                     .put("bytecnt", TID_BYTES)
-                    .put("accesspwd", "00000000")
                     .toString()
             }
-            ok = set(K_EMBEDDED, N_EMBEDDED, embedded) && ok
+            val embeddedSet = set(K_EMBEDDED, N_EMBEDDED, embedded)
+            requireTidInInventory = embeddedSet && config.inventoryMode != ReaderConfig.InventoryMode.EPC_ONLY
+            if (config.inventoryMode == ReaderConfig.InventoryMode.EPC_ONLY || embeddedSet) {
+                missingTidReportLogged = false
+            }
+            ok = embeddedSet && ok
             if (config.inventoryMode == ReaderConfig.InventoryMode.EPC_TID_USER) {
                 log("Newland não lê USER junto do inventário; usando EPC+TID")
             }
@@ -497,8 +525,7 @@ class NewlandReader : IRfidReader {
             val region = mgr.getParam(K_REGION, N_REGION, null)?.trim()?.toIntOrNull() ?: default.region
 
             val embedded = mgr.getParam(K_EMBEDDED, N_EMBEDDED, null)
-            val hasTid = !embedded.isNullOrBlank() &&
-                runCatching { JSONObject(embedded).optInt("bank") == BANK_TID }.getOrDefault(false)
+            val hasTid = hasEmbeddedTid(embedded)
 
             ReaderConfig(
                 txPower = power,

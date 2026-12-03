@@ -50,4 +50,21 @@ class SimulatorReaderTest {
         reader.disconnect()
         assertEquals(ReaderConnectionState.DISCONNECTED, reader.connectionState.value)
     }
+
+    @Test
+    fun `epc only mode emits tags without tid`() = runBlocking {
+        val reader = SimulatorReader()
+        assertTrue(reader.connect(Mockito.mock(Context::class.java)))
+        assertTrue(reader.applyConfig(ReaderConfig(inventoryMode = ReaderConfig.InventoryMode.EPC_ONLY)))
+
+        val tags = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(3_000) { reader.tagFlow.take(1).toList() }
+        }
+        assertTrue(reader.startInventory())
+        val tag = tags.await().single()
+        reader.disconnect()
+
+        assertTrue(tag.epc.isNotBlank())
+        assertEquals("", tag.tid)
+    }
 }

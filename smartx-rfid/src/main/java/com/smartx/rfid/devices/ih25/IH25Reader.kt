@@ -14,12 +14,8 @@ import com.honeywell.rfidservice.rfid.TagReadData
 import com.honeywell.rfidservice.rfid.TagReadOption
 import com.smartx.rfid.core.*
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -59,51 +55,23 @@ class IH25Reader : IRfidReader {
     private val _tagChannel = MutableSharedFlow<RfidTag>(extraBufferCapacity = 64)
     override val tagFlow: Flow<RfidTag> = _tagChannel.asSharedFlow()
 
-    // Scope para operações de leitura síncronas de fallback (ex: readTagData)
-    private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    @Volatile private var inventoryMode = ReaderConfig.InventoryMode.EPC_TID
 
     private val tagReadListener = OnTagReadListener { data: Array<TagReadData> ->
+        val mode = inventoryMode
         data.forEach { tagData ->
+            val epc = tagData.getEpcHexStr() ?: ""
+            if (epc.isBlank()) return@forEach
+
+            // No modo EPC+TID o SDK anexa o banco TID na própria leitura do EPC;
+            // sem TID, a tag é descartada (não há leitura posterior do TID).
             val tidBytes = tagData.getAdditionData()
-            val tid = if (tidBytes != null && tidBytes.isNotEmpty()) {
+            val tid = if (mode.readsTid && tidBytes != null && tidBytes.isNotEmpty()) {
                 tidBytes.joinToString("") { "%02X".format(it) }
             } else ""
+            if (!mode.accepts(tid)) return@forEach
 
-            val epc = tagData.getEpcHexStr() ?: ""
-            val rssiStr = tagData.getRssi().toString()
-
-            // Only emit tags that include a TID. If TID is missing, attempt a fallback
-            // synchronous read and emit only if TID is obtained.
-            if (tid.isNotEmpty()) {
-                _tagChannel.tryEmit(RfidTag(epc = epc, rssi = rssiStr, tid = tid))
-            } else if (epc.isNotBlank()) {
-                val readerRef = rfidReader
-                if (readerRef != null) {
-                    ioScope.launch {
-                        try {
-                            // bank: 2 = TID (Gen2 banks: 0=RESERVED,1=EPC,2=TID,3=USER)
-                            // Lê até 6 blocos (cada bloco = 2 words) — ajuste se necessário
-                            val tidHex = try {
-                                // use a short timeout to avoid long blocking calls
-                                withTimeoutOrNull(1500L) {
-                                    readerRef.readTagData(epc, 2, 0, 6, "")
-                                }
-                            } catch (e: Exception) {
-                                null
-                            }
-
-                            val tidClean = tidHex?.replace("\\s".toRegex(), "")?.uppercase()
-                            if (!tidClean.isNullOrBlank()) {
-                                _tagChannel.tryEmit(RfidTag(epc = epc, rssi = rssiStr, tid = tidClean))
-                            } else {
-                                Log.d(TAG, "IH25 no TID found for $epc (fallback)")
-                            }
-                        } catch (e: Exception) {
-                            Log.d(TAG, "IH25 fallback readTagData failed for $epc", e)
-                        }
-                    }
-                }
-            }
+            _tagChannel.tryEmit(RfidTag(epc = epc, rssi = tagData.getRssi().toString(), tid = tid))
         }
     }
 
@@ -199,8 +167,6 @@ class IH25Reader : IRfidReader {
     override suspend fun disconnect() = withContext(Dispatchers.IO) {
         try {
             if (_isInventorying) stopInventory()
-            // Cancel any pending fallback reads
-            try { ioScope.coroutineContext[Job]?.cancel() } catch (_: Exception) {}
             rfidReader?.release()
             rfidManager?.removeEventListener(eventListener)
             rfidManager?.disconnect()
@@ -216,10 +182,15 @@ class IH25Reader : IRfidReader {
     override fun startInventory(): Boolean {
         val reader = rfidReader ?: return false
         val option = TagReadOption().apply {
-            setData(true)
+            setData(inventoryMode.readsTid)
             setRssi(true)
         }
-        val ok = reader.read(TagAdditionData.TID_BANK, option)
+        // EPC+TID: read(TID_BANK) devolve EPC e TID na mesma leitura. EPC: read(option) só lê o EPC.
+        val ok = if (inventoryMode.readsTid) {
+            reader.read(TagAdditionData.TID_BANK, option)
+        } else {
+            reader.read(option)
+        }
         if (ok) _isInventorying = true
         return ok
     }
@@ -236,6 +207,9 @@ class IH25Reader : IRfidReader {
     override suspend fun applyConfig(config: ReaderConfig): Boolean = withContext(Dispatchers.IO) {
         val reader = rfidReader ?: return@withContext false
         var success = true
+        // O modo de leitura só vale na próxima leitura: reinicia o inventário se já estava rodando.
+        val wasInventorying = _isInventorying
+        if (wasInventorying) stopInventory()
         try {
             // SDK IH25 usa centidBm (cdBm): 30 dBm → 3000 cdBm
             val cdBm = config.txPower.coerceIn(5, 30) * 100
@@ -255,10 +229,12 @@ class IH25Reader : IRfidReader {
             Log.d(TAG, "applyConfig: setSession start t=%d session=%d".format(System.currentTimeMillis(), config.session))
             reader.setSession(session)
             Log.d(TAG, "applyConfig: setSession end t=%d".format(System.currentTimeMillis()))
+            inventoryMode = config.inventoryMode
         } catch (e: Exception) {
             Log.e(TAG, "Erro ao aplicar configuração IH25", e)
             success = false
         }
+        if (wasInventorying) startInventory()
         success
     }
 
@@ -277,7 +253,7 @@ class IH25Reader : IRfidReader {
                 Gen2.Session.Session3 -> 3
                 else -> 1
             }
-            ReaderConfig(txPower = dBm, session = sessionInt)
+            ReaderConfig(txPower = dBm, session = sessionInt, inventoryMode = inventoryMode)
         } catch (e: Exception) {
             Log.e(TAG, "Erro ao ler configuração IH25", e)
             ReaderConfig()

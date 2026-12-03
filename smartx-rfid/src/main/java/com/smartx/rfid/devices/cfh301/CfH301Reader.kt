@@ -508,25 +508,33 @@ class CfH301Reader : IRfidReader {
                 ""
             }
 
-            val tid = tidCache[epc].orEmpty()
-            _tagChannel.tryEmit(RfidTag(epc = epc, rssi = rssi, tid = tid))
-
-            if (cachedConfig.inventoryMode != ReaderConfig.InventoryMode.EPC_ONLY && tid.isEmpty()) {
-                scheduleTidRead(epc)
+            val mode = cachedConfig.inventoryMode
+            if (!mode.readsTid) {
+                _tagChannel.tryEmit(RfidTag(epc = epc, rssi = rssi))
+            } else {
+                // O inventário com TID do protocolo 816UBT devolve o TID no lugar do EPC, então o TID
+                // é lido internamente (comando 0x02) e a tag só é publicada com EPC e TID juntos.
+                // Tag cujo TID não pôde ser lido não é publicada.
+                val tid = tidCache[epc].orEmpty()
+                if (tid.isNotEmpty()) {
+                    _tagChannel.tryEmit(RfidTag(epc = epc, rssi = rssi, tid = tid))
+                } else {
+                    scheduleTidRead(epc, rssi)
+                }
             }
 
             idx += (epcLen + 2)
         }
     }
 
-    private fun scheduleTidRead(epc: String) {
+    private fun scheduleTidRead(epc: String, rssi: String) {
         if (!tidInflight.add(epc)) return
         readerScope.launch {
             try {
                 val tid = readTidForEpc(epc)
                 if (tid.isNotBlank()) {
                     tidCache[epc] = tid
-                    _tagChannel.tryEmit(RfidTag(epc = epc, rssi = "", tid = tid))
+                    _tagChannel.tryEmit(RfidTag(epc = epc, rssi = rssi, tid = tid))
                 }
             } finally {
                 tidInflight.remove(epc)

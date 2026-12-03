@@ -34,7 +34,7 @@ class SimulatorReader : IRfidReader {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var inventoryJob: Job? = null
     private var nextTagNumber = 1L
-    private var config = ReaderConfig()
+    @Volatile private var config = ReaderConfig()
 
     override suspend fun connect(context: Context): Boolean {
         _connectionState.value = ReaderConnectionState.CONNECTING
@@ -62,7 +62,7 @@ class SimulatorReader : IRfidReader {
                 _tags.emit(
                     RfidTag(
                         epc = "00${suffix.padStart(22, '0')}",
-                        tid = "e28000${suffix.padStart(18, '0')}",
+                        tid = if (config.inventoryMode.readsTid) "e28000${suffix.padStart(18, '0')}" else "",
                         rssi = "-45",
                         antenna = 1
                     )

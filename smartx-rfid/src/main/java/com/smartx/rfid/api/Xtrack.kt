@@ -20,8 +20,14 @@ data class XtrackLoginResult(
     val isSuccess: Boolean get() = user != null && error == null
 }
 
-/** Cliente da API Xtrack. Recebe a URL base para as chamadas que serão adicionadas. */
-class Xtrack(baseUrl: String) {
+/**
+ * Cliente da API Xtrack. Recebe a URL base e, opcionalmente, uma `apiKey` enviada no header
+ * `api_key` de todas as requisições.
+ */
+class Xtrack(baseUrl: String, apiKey: String? = null) {
+
+    /** Chave de API enviada no header `api_key`; nula quando não informada. */
+    val apiKey: String? = apiKey?.trim()?.takeIf { it.isNotEmpty() }
 
     /** URL base da API, sem barras finais. */
     val baseUrl: String = baseUrl.trim().trimEnd('/').also { url ->
@@ -409,6 +415,7 @@ class Xtrack(baseUrl: String) {
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Accept", "application/json")
+            apiKey?.let { setRequestProperty("api_key", it) }
         }
 
         try {

@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -13,6 +14,29 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicReference
 
 class XtrackResponseTest {
+
+    @Test
+    fun `api_key is sent as header when provided`() {
+        val headers = AtomicReference<String>()
+        withResponse(
+            """{"data":[]}""",
+            apiKey = "secret-123",
+            headersObserver = headers::set
+        ) { client -> runBlocking { client.getLocations() } }
+
+        assertTrue(Regex("(?im)^api_key:\\s*secret-123\\s*$").containsMatchIn(headers.get()))
+    }
+
+    @Test
+    fun `api_key header is omitted when not provided`() {
+        val headers = AtomicReference<String>()
+        withResponse(
+            """{"data":[]}""",
+            headersObserver = headers::set
+        ) { client -> runBlocking { client.getLocations() } }
+
+        assertFalse(headers.get().contains("api_key", ignoreCase = true))
+    }
 
     @Test
     fun `filtered GetUser accepts data object`() = withResponse(
@@ -202,6 +226,8 @@ class XtrackResponseTest {
     private fun withResponse(
         body: String,
         requestCount: Int = 1,
+        apiKey: String? = null,
+        headersObserver: ((String) -> Unit)? = null,
         requestObserver: ((String) -> Unit)? = null,
         test: (Xtrack) -> Unit
     ) {
@@ -226,6 +252,7 @@ class XtrackResponseTest {
                         }
                     }
                     val headerText = requestHeaders.toString(StandardCharsets.UTF_8.name())
+                    headersObserver?.invoke(headerText)
                     val contentLength = Regex("(?im)^Content-Length:\\s*(\\d+)")
                         .find(headerText)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                     val requestBody = input.readNBytes(contentLength)
@@ -245,7 +272,7 @@ class XtrackResponseTest {
         }
         serverThread.start()
         try {
-            test(Xtrack("http://127.0.0.1:${server.localPort}/req"))
+            test(Xtrack("http://127.0.0.1:${server.localPort}/req", apiKey))
         } finally {
             server.close()
             serverThread.join(2_000)

@@ -10,6 +10,7 @@ import com.nlscan.uhf.lib.TagInfo
 import com.nlscan.uhf.lib.UHFConstants
 import com.nlscan.uhf.lib.UHFManager
 import com.nlscan.uhf.lib.UHFReader
+import com.nlscan.uhf.lib.scanner.ScanSettings
 import com.smartx.rfid.core.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +79,25 @@ class NewlandReader : IRfidReader {
         private const val BANK_TID = 2
         private const val TID_BYTES = 12
 
+        /**
+         * Regra das teclas físicas do PDA (confirmado no log do ScanProxy do aparelho):
+         * - 243 = tecla "back" (gatilho traseiro): inicia/para o RFID e NÃO aciona o barcode;
+         * - demais teclas (241/242: principal/esquerda/direita): só barcode, nunca o RFID.
+         */
+        const val RFID_KEY_CODE = 243
+
+        /** Gatilho UHF do SDK da tecla 243 e a configuração de funções da mesma tecla. */
+        private const val RFID_UHF_TRIGGER = "uhf_trigger_mode_black"
+        private const val RFID_KEY_FUNCTIONS_SETTING = "keyboard_scan_key_back"
+        private const val FUNCTION_UHF_ONLY = "uhf"
+
+        /** Gatilhos UHF das teclas que devem permanecer apenas com o barcode. */
+        private val BARCODE_ONLY_UHF_TRIGGERS = listOf(
+            "uhf_trigger_mode_main",
+            "uhf_trigger_mode_left",
+            "uhf_trigger_mode_right"
+        )
+
         /** Bytes → HEX maiúsculo. */
         internal fun toHex(bytes: ByteArray, length: Int = bytes.size): String {
             val n = length.coerceIn(0, bytes.size)
@@ -126,6 +146,12 @@ class NewlandReader : IRfidReader {
     @Volatile private var connectWaiter: CompletableDeferred<Boolean>? = null
     @Volatile private var rssiThreshold: Int = Int.MIN_VALUE
     private var receiversRegistered = false
+
+    /** Estado original de cada gatilho UHF do sistema, restaurado ao desconectar. */
+    private val savedTriggers = LinkedHashMap<String, Boolean>()
+
+    /** Funções originais ("scan,uhf") da tecla 243, restauradas ao desconectar. */
+    private var savedKeyFunctions: String? = null
 
     private fun log(msg: String) {
         Log.d(TAG, msg)
@@ -276,6 +302,7 @@ class NewlandReader : IRfidReader {
 
             // Sem isto as tags chegam sem RSSI
             mgr.setParam(K_RSSI, N_RSSI, "1")
+            if (!useBluetooth) configureScanKeys(mgr, app)
             _inventoryState.value = mgr.isInInventory
             _connectionState.value = ReaderConnectionState.CONNECTED
             true
@@ -283,6 +310,57 @@ class NewlandReader : IRfidReader {
             Log.e(TAG, "Erro ao conectar Newland", e)
             fail()
         }
+    }
+
+    /**
+     * Garante a regra de teclas:
+     * - tecla 243 ("back"): UHF ligado e função "scan" (barcode) removida, ficando só "uhf";
+     * - main/left/right: UHF desligado, continuam só com o barcode.
+     * O estado original é guardado e restaurado em [releaseScanKeys].
+     */
+    private fun configureScanKeys(mgr: UHFManager, ctx: Context) {
+        fun setUhfTrigger(trigger: String, wanted: Boolean) {
+            try {
+                val previous = mgr.isTriggerOn(trigger)
+                if (trigger !in savedTriggers) savedTriggers[trigger] = previous
+                if (previous != wanted) {
+                    log("setTrigger($trigger, $wanted) -> ${mgr.setTrigger(trigger, wanted)}")
+                }
+            } catch (e: Throwable) {
+                log("Gatilho $trigger indisponível: ${e.message}")
+            }
+        }
+
+        BARCODE_ONLY_UHF_TRIGGERS.forEach { setUhfTrigger(it, false) }
+        setUhfTrigger(RFID_UHF_TRIGGER, true)
+
+        // Remove o "scan" da tecla 243: sem isso o sistema dispara o barcode junto com o RFID
+        try {
+            val resolver = ctx.contentResolver
+            val current = ScanSettings.Global.getString(resolver, RFID_KEY_FUNCTIONS_SETTING, null)
+            log("$RFID_KEY_FUNCTIONS_SETTING = $current")
+            if (savedKeyFunctions == null) savedKeyFunctions = current
+            if (current != FUNCTION_UHF_ONLY) {
+                val ok = ScanSettings.Global.putString(resolver, RFID_KEY_FUNCTIONS_SETTING, FUNCTION_UHF_ONLY)
+                log("$RFID_KEY_FUNCTIONS_SETTING = $FUNCTION_UHF_ONLY -> $ok")
+            }
+        } catch (e: Throwable) {
+            log("Não foi possível desativar o barcode na tecla $RFID_KEY_CODE: ${e.message}")
+        }
+    }
+
+    private fun releaseScanKeys(mgr: UHFManager) {
+        for ((trigger, previous) in savedTriggers) {
+            runCatching { if (mgr.isTriggerOn(trigger) != previous) mgr.setTrigger(trigger, previous) }
+        }
+        savedTriggers.clear()
+
+        val functions = savedKeyFunctions
+        val ctx = appContext
+        if (functions != null && ctx != null) {
+            runCatching { ScanSettings.Global.putString(ctx.contentResolver, RFID_KEY_FUNCTIONS_SETTING, functions) }
+        }
+        savedKeyFunctions = null
     }
 
     private fun fail(): Boolean {
@@ -295,6 +373,7 @@ class NewlandReader : IRfidReader {
     override suspend fun disconnect() = withContext(Dispatchers.IO) {
         try {
             if (_inventoryState.value) stopInventory()
+            manager?.let { releaseScanKeys(it) }
             manager?.disconnect()
         } catch (e: Throwable) {
             Log.e(TAG, "Erro ao desconectar Newland", e)

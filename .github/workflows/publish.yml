@@ -25,9 +25,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Publicar SDKs de fabricantes
-        # Versões já publicadas são rejeitadas pelo GitHub Packages; isso não deve quebrar o release.
-        continue-on-error: true
-        run: ./gradlew :vendor-sdks:publishAllPublicationsToGitHubPackagesRepository
+        run: ./scripts/publish_sdks.sh --remote
 
       - name: Testes
         run: ./gradlew :smartx-rfid:testDebugUnitTest

@@ -111,9 +111,9 @@ config.json      versão, coordenadas Maven, SDKs
 | `scripts/commit.sh`          | Escolhe major/minor/patch, atualiza `config.json` e `CHANGELOG.md`, commita, cria a tag `vX.Y.Z` e faz push. A tag dispara a publicação. |
 | `scripts/get_remote_repo.sh` | Descarta alterações locais e iguala ao `origin/main`.                                                                                    |
 | `scripts/build.sh`           | Testes unitários + AAR release (`--no-tests` para pular testes).                                                                         |
-| `scripts/publish_sdks.sh`    | Regenera `vendor-sdks/repo` (`--remote` também publica no GitHub Packages).                                                              |
+| `scripts/publish_sdks.sh`    | Regenera `vendor-sdks/repo`; com `--remote`, verifica e publica todos os SDKs configurados que ainda faltam no GitHub Packages.          |
 | `scripts/publish_local.sh`   | Publica lib + SDKs no `~/.m2` para testar sem subir nada.                                                                                |
-| `scripts/publish.sh`         | Publica manualmente no GitHub Packages (`--with-sdks` inclui os SDKs).                                                                   |
+| `scripts/publish.sh`         | Publica todos os SDKs configurados que faltam, valida sua disponibilidade e depois publica a lib no GitHub Packages.                     |
 
 ## Publicação
 
@@ -124,7 +124,7 @@ config.json      versão, coordenadas Maven, SDKs
 git push -u origin main && git push origin v1.0.0
 ```
 
-Ao subir a tag `vX.Y.Z`, o workflow [publish.yml](.github/workflows/publish.yml) publica a lib e os SDKs no GitHub Packages usando o `GITHUB_TOKEN` (nada a configurar).
+Ao subir a tag `vX.Y.Z`, o workflow [publish.yml](.github/workflows/publish.yml) verifica e publica todos os SDKs listados em `config.json` antes dos testes e da lib. SDKs já publicados são ignorados; se algum SDK não puder ser verificado ou publicado, o workflow falha e não publica a lib.
 
 ### Releases seguintes
 
@@ -137,7 +137,7 @@ Ao subir a tag `vX.Y.Z`, o workflow [publish.yml](.github/workflows/publish.yml)
 ```bash
 export GITHUB_ACTOR=seu-usuario
 export GITHUB_TOKEN=ghp_xxx      # PAT com write:packages
-./scripts/publish.sh --with-sdks
+./scripts/publish.sh
 ```
 
 ## Consumindo a lib

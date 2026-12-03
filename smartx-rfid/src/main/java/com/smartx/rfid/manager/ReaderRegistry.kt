@@ -5,6 +5,7 @@ import com.smartx.rfid.core.IRfidReader
 import com.smartx.rfid.devices.c72.C72Reader
 import com.smartx.rfid.devices.cfh301.CfH301Reader
 import com.smartx.rfid.devices.ih25.IH25Reader
+import com.smartx.rfid.devices.newland.NewlandReader
 import com.smartx.rfid.devices.p80.P80Reader
 import com.smartx.rfid.devices.simulator.SimulatorReader
 import com.smartx.rfid.devices.tsl1128.Tsl1128Reader
@@ -37,7 +38,8 @@ object ReaderRegistry {
         "ZEBRA" to { ZebraReader() },
         "TSL1128" to { Tsl1128Reader() },
         "X714" to { X714Reader() },
-        "XR2" to { XR2Reader() }
+        "XR2" to { XR2Reader() },
+        "NEWLAND" to { NewlandReader() }
     )
 
     init {

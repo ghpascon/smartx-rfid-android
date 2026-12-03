@@ -2,9 +2,9 @@
   "library": {
     "groupId": "com.smartx.rfid",
     "artifactId": "smartx-rfid",
-    "version": "1.3.5",
+    "version": "1.4.0",
     "name": "SmartX RFID",
-    "description": "Biblioteca Android unificada para leitores RFID UHF (Chainway C72/P80, Honeywell, Zebra, TSL, X714, XR2, CF-H301)",
+    "description": "Biblioteca Android unificada para leitores RFID UHF (Chainway C72/P80, Honeywell, Zebra, TSL, X714, XR2, CF-H301, Newland)",
     "namespace": "com.smartx.rfid",
     "minSdk": 26,
     "compileSdk": 34
@@ -52,6 +52,18 @@
         "artifactId": "ubx-platform",
         "version": "3.1.221124",
         "file": "platform_sdk_v3.1.221124.jar",
+        "type": "jar"
+      },
+      {
+        "artifactId": "newland-uhf",
+        "version": "13.1",
+        "file": "nls_uhf_lib.jar",
+        "type": "jar"
+      },
+      {
+        "artifactId": "newland-aidc-uhf",
+        "version": "13.1",
+        "file": "aidc_uhf_sdk.jar",
         "type": "jar"
       }
     ]

@@ -7,8 +7,14 @@
 -keep class com.uk.tsl.** { *; }
 -keep class com.ubx.** { *; }
 -keep class android.device.** { *; }
+-keep class com.nlscan.** { *; }
+-keep class aidc.** { *; }
+-keep class com.zguang.** { *; }
 -dontwarn com.rscja.**
 -dontwarn com.honeywell.**
 -dontwarn com.zebra.**
 -dontwarn com.uk.tsl.**
 -dontwarn com.ubx.**
+-dontwarn com.nlscan.**
+-dontwarn aidc.**
+-dontwarn com.zguang.**

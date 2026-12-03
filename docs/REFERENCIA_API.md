@@ -26,6 +26,7 @@ Os IDs são estáveis e podem ser usados em `ReaderRegistry.create(...)` e `Read
 | `TSL1128`   | TSL1128                |
 | `X714`      | UBX X714               |
 | `XR2`       | XR2                    |
+| `NEWLAND`   | Newland AIDC (SDK 13.1) |
 | `SIMULATOR` | Simulador sem hardware |
 
 ```kotlin

@@ -124,8 +124,8 @@ A biblioteca já declara no próprio manifesto (e o Gradle as inclui no app): `I
 
 | Tipo de leitor                                  | Permissão em runtime?                                                                             |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Integrado (C72, P80, XR2) e `SIMULATOR`         | Não                                                                                               |
-| Bluetooth (IH25, ZEBRA, TSL1128, X714, CF-H301) | Sim: `BLUETOOTH_SCAN` e `BLUETOOTH_CONNECT` no Android 12+; localização no Android 11 ou anterior |
+| Integrado (C72, P80, XR2, NEWLAND) e `SIMULATOR` | Não                                                                                               |
+| Bluetooth (IH25, ZEBRA, TSL1128, X714, CF-H301, NEWLAND) | Sim: `BLUETOOTH_SCAN` e `BLUETOOTH_CONNECT` no Android 12+; localização no Android 11 ou anterior |
 
 A solicitação em runtime está no [passo 5.3](#53-leitor-bluetooth).
 
@@ -197,7 +197,7 @@ Se o app for dedicado a um só equipamento, fixe o ID. Se for genérico, mostre 
 
 Retorna `true` se conectou. Em caso de falha, veja `manager.state.value.lastError` e o log de conexão em `manager.connectionLog`.
 
-### 5.1 Leitor integrado (C72, P80, XR2) e simulador
+### 5.1 Leitor integrado (C72, P80, XR2, NEWLAND) e simulador
 
 ```kotlin
 lifecycleScope.launch {
@@ -277,7 +277,7 @@ private fun connectTo(reader: IRfidReader, device: BleDevice) {
 }
 ```
 
-O leitor **Zebra** também aceita `ConnectionOption.SERIAL`. Quando `reader.connectionOptions` tiver mais de uma opção, pergunte ao usuário qual usar.
+O leitor **Zebra** também aceita `ConnectionOption.SERIAL`. O **NEWLAND** aceita `INTEGRATED` (PDA Newland, porta serial) e `BLUETOOTH` (leitor externo, exige o MAC). Quando `reader.connectionOptions` tiver mais de uma opção, pergunte ao usuário qual usar.
 
 ### 5.4 Reconexão automática
 
@@ -359,7 +359,7 @@ Há dois comportamentos, dependendo do leitor (`reader.capabilities.usesKeyEvent
 
 | Leitor                                        | Como o gatilho funciona                                             | O que o app faz                          |
 | --------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------- |
-| C72, P80, XR2 (`true`)                        | O botão chega ao app como tecla do Android (`KeyEvent`)             | Encaminhar as teclas ao manager (abaixo) |
+| C72, P80, XR2, NEWLAND (`true`)               | O botão chega ao app como tecla do Android (`KeyEvent`)             | Encaminhar as teclas ao manager (abaixo) |
 | IH25, ZEBRA, TSL1128, X714, CF-H301 (`false`) | O próprio leitor avisa; o manager atualiza `isInventorying` sozinho | Nada: apenas observe `manager.state`     |
 
 Para os leitores de gatilho por tecla, encaminhe os eventos na Activity. Ignore as repetições da tecla segurada:
@@ -383,7 +383,7 @@ Comportamento "segurou, lê; soltou, para": `onKeyDown` inicia a leitura e `onKe
 - A tecla recebida é registrada no Logcat com a tag `ReaderManager`, o que ajuda a descobrir o código do botão do seu aparelho.
 - Se a lista `triggerKeyCodes` do leitor estiver vazia, qualquer tecla é tratada como gatilho, e você pode chamar `manager.onTriggerPressed()` / `onTriggerReleased()` diretamente.
 
-> O P80 tem um app de teste em `reader_tests/p80` que mostra as teclas recebidas, o início e a parada da leitura e as tags lidas. Instale com `./gradlew :reader_tests:p80:installDebug`.
+> Há um app de teste geral em `reader_tests/general`: lista dinamicamente todos os leitores do `ReaderRegistry`, conecta (inclusive BLE), ajusta a configuração e lê pelo botão da tela ou pelo gatilho, mostrando as teclas recebidas e as tags lidas. Instale com `./gradlew :reader_tests:general:installDebug`.
 
 ---
 
@@ -558,7 +558,7 @@ class ReaderActivity : AppCompatActivity() {
         tagAdapter.notifyDataSetChanged()
     }
 
-    // 7.2 Gatilho físico (C72, P80, XR2)
+    // 7.2 Gatilho físico (C72, P80, XR2, NEWLAND)
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val handled = when (event.action) {
             KeyEvent.ACTION_DOWN -> event.repeatCount == 0 && manager.onKeyDown(event.keyCode)
@@ -590,7 +590,7 @@ Inclua `"SIMULATOR"` na lista de leitores, conecte e inicie a leitura. O simulad
 - [ ] `connect()` chamado dentro de coroutine e `false` tratado com `lastError` (passo 5).
 - [ ] Em leitores BLE: permissões em runtime, scan sem repetições e MAC enviado no `ConnectionRequest` (passo 5.3).
 - [ ] Coleta de `state` e `tags` com `repeatOnLifecycle` (passo 6).
-- [ ] Em C72, P80 e XR2: `dispatchKeyEvent` encaminhando `onKeyDown`/`onKeyUp` (passo 7.2).
+- [ ] Em C72, P80, XR2 e NEWLAND: `dispatchKeyEvent` encaminhando `onKeyDown`/`onKeyUp` (passo 7.2).
 - [ ] `stopInventory()` ao sair de primeiro plano e `disconnect()` ao encerrar (passo 8.3).
 
 ## Problemas comuns
@@ -603,6 +603,6 @@ Inclua `"SIMULATOR"` na lista de leitores, conecte e inicie a leitura. O simulad
 | BLE não encontra dispositivos                        | Bluetooth ligado, permissões de manifesto e de runtime concedidas, e o scan coletado dentro de uma coroutine.          |
 | `connect()` retorna `false`                          | Veja `manager.state.value.lastError` e `manager.connectionLog`; confirme que o leitor está ligado e próximo.           |
 | Tags não aparecem                                    | Leitor conectado, `startInventory()` retornou `true`, filtro `TagFilter` não está descartando tudo, potência adequada. |
-| Gatilho físico não inicia a leitura                  | Em C72/P80/XR2, confirme o `dispatchKeyEvent`; veja o `keyCode` recebido no Logcat (tag `ReaderManager`).              |
+| Gatilho físico não inicia a leitura                  | Em C72/P80/XR2/NEWLAND, confirme o `dispatchKeyEvent`; veja o `keyCode` recebido no Logcat (tag `ReaderManager`).              |
 | Configuração não aplicada                            | O hardware pode não suportar todos os campos; verifique o retorno de `applyConfig()`.                                  |
 | Aparelho sem permissão de Bluetooth no Android 12+   | `BLUETOOTH_SCAN` e `BLUETOOTH_CONNECT` precisam ser concedidas em runtime (`BlePermissions.missing(context)`).         |

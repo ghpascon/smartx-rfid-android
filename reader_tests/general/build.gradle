@@ -1,7 +1,8 @@
-// App de teste do leitor Chainway P80: lista os leitores, conecta no P80 e mostra
-// teclas, início/parada de leitura e tags lidas.
+// App de teste geral de leitores: lista dinamicamente todos os leitores registrados na
+// biblioteca (ReaderRegistry), conecta, configura e lê por botão na tela ou pelo gatilho.
+// Novos leitores adicionados à biblioteca aparecem aqui sem nenhuma alteração.
 //
-//   ./gradlew :reader_tests:p80:installDebug
+//   ./gradlew :reader_tests:general:installDebug
 
 plugins {
     id 'com.android.application'
@@ -11,11 +12,11 @@ plugins {
 def cfg = new groovy.json.JsonSlurper().parse(rootProject.file('config.json'))
 
 android {
-    namespace 'com.smartx.rfid.readertests.p80'
+    namespace 'com.smartx.rfid.readertests.general'
     compileSdk cfg.library.compileSdk
 
     defaultConfig {
-        applicationId 'com.smartx.rfid.readertests.p80'
+        applicationId 'com.smartx.rfid.readertests.general'
         minSdk 29 // o AAR da Zebra exige 29+
         targetSdk cfg.library.compileSdk
         versionCode 1

@@ -161,6 +161,35 @@ class XtrackResponseTest {
     }
 
     @Test
+    fun `login succeeds and reports warnings when role and location catalogs fail`() {
+        val passwordHash = MessageDigest.getInstance("MD5")
+            .digest("GABRIEL".toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { byte -> "%02X".format(byte) }
+        val userResponse =
+            """{"data":[{"LOGIN":"GABRIEL","PASSWORD":"$passwordHash","ROLE":"1","ACTIVE":"1"}]}"""
+
+        withResponse(
+            body = "unused",
+            responses = listOf(
+                200 to userResponse,
+                400 to "",
+                400 to ""
+            )
+        ) { client ->
+            val result = runBlocking { client.login("gabriel", "gabriel") }
+
+            assertTrue(result.isSuccess)
+            assertEquals(emptyList<Map<String, String>>(), result.locations)
+            assertEquals(null, result.user?.get("role_name"))
+            assertFalse(result.user.orEmpty().containsKey("password"))
+            assertEquals(
+                listOf("GetRole falhou: HTTP 400", "GetLocation falhou: HTTP 400"),
+                result.warnings
+            )
+        }
+    }
+
+    @Test
     fun `login reports invalid credentials for string response`() = withResponse(
         "\"User not found\""
     ) { client ->
@@ -254,11 +283,13 @@ class XtrackResponseTest {
         apiKey: String? = null,
         headersObserver: ((String) -> Unit)? = null,
         requestObserver: ((String) -> Unit)? = null,
+        responses: List<Pair<Int, String>>? = null,
         test: (Xtrack) -> Unit
     ) {
+        val responseCount = responses?.size ?: requestCount
         val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val serverThread = Thread {
-            repeat(requestCount) {
+            repeat(responseCount) { responseIndex ->
                 server.accept().use { socket ->
                     val input = socket.getInputStream()
                     val requestHeaders = ByteArrayOutputStream()
@@ -282,8 +313,10 @@ class XtrackResponseTest {
                         .find(headerText)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                     val requestBody = input.readNBytes(contentLength)
                     requestObserver?.invoke(String(requestBody, StandardCharsets.UTF_8))
-                    val bytes = body.toByteArray(StandardCharsets.UTF_8)
-                    val headers = "HTTP/1.1 200 OK\r\n" +
+                    val (statusCode, responseBody) = responses?.get(responseIndex) ?: (200 to body)
+                    val bytes = responseBody.toByteArray(StandardCharsets.UTF_8)
+                    val statusText = if (statusCode == 200) "OK" else "Bad Request"
+                    val headers = "HTTP/1.1 $statusCode $statusText\r\n" +
                         "Content-Type: application/json; charset=utf-8\r\n" +
                         "Content-Length: ${bytes.size}\r\n" +
                         "Connection: close\r\n\r\n"

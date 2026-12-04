@@ -15,7 +15,8 @@ import java.util.Locale
 data class XtrackLoginResult(
     val user: Map<String, Any?>? = null,
     val locations: List<Map<String, String>> = emptyList(),
-    val error: String? = null
+    val error: String? = null,
+    val warnings: List<String> = emptyList()
 ) {
     val isSuccess: Boolean get() = user != null && error == null
 }
@@ -299,7 +300,10 @@ class Xtrack(baseUrl: String, apiKey: String? = null) {
         return parseResponseObject(responseBody)
     }
 
-    /** Autentica o usuário, adiciona `role_name` e retorna também as locations disponíveis. */
+    /**
+     * Autentica o usuário e tenta carregar role e locations. Falhas nos catálogos auxiliares não
+     * invalidam credenciais corretas; são informadas em `warnings` e os campos ficam vazios.
+     */
     suspend fun login(username: String, password: String): XtrackLoginResult {
         val normalizedUsername = username.trim().uppercase(Locale.ROOT)
         val normalizedPassword = password.trim().uppercase(Locale.ROOT)
@@ -307,34 +311,62 @@ class Xtrack(baseUrl: String, apiKey: String? = null) {
             return XtrackLoginResult(error = "Usuário e senha são obrigatórios")
         }
 
-        return try {
-            val expectedPasswordHash = md5(normalizedPassword)
+        val expectedPasswordHash = md5(normalizedPassword)
+        val user = try {
             // Preserve the caller's casing in the server-side filter; some Xtrack instances
             // treat LOGIN filters as case-sensitive even though local credential matching is not.
-            val user = getUsers(username.trim()).firstOrNull {
+            getUsers(username.trim()).firstOrNull {
                 it["login"]?.toString()?.trim()?.uppercase(Locale.ROOT) == normalizedUsername &&
                     it["password"]?.toString()?.uppercase(Locale.ROOT) == expectedPasswordHash
-            } ?: return XtrackLoginResult(error = "Usuário ou senha inválidos")
-
-            if (user["active"]?.toString() == "0") {
-                return XtrackLoginResult(error = "Usuário inativo")
             }
-
-            val roleId = user["role"]?.toString()
-            val roleName = getRoles().firstOrNull { it["id"] == roleId }?.get("name")
-            val enrichedUser = user
-                .filterKeys { it != "password" }
-                .toMutableMap()
-                .apply { put("role_name", roleName) }
-
-            XtrackLoginResult(
-                user = enrichedUser,
-                locations = getLocations()
-            )
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: Exception) {
-            XtrackLoginResult(error = error.message ?: "Falha ao autenticar no Xtrack")
+            return XtrackLoginResult(error = loginFailure("GetUser", error))
+        } ?: return XtrackLoginResult(error = "Usuário ou senha inválidos")
+
+        if (user["active"]?.toString() == "0") {
+            return XtrackLoginResult(error = "Usuário inativo")
+        }
+
+        val warnings = mutableListOf<String>()
+        val roleId = user["role"]?.toString()
+        val roleName = try {
+            getRoles().firstOrNull { it["id"] == roleId }?.get("name")
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            warnings += loginFailure("GetRole", error)
+            null
+        }
+
+        val locations = try {
+            getLocations()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            warnings += loginFailure("GetLocation", error)
+            emptyList()
+        }
+
+        val enrichedUser = user
+            .filterKeys { it != "password" }
+            .toMutableMap()
+            .apply { put("role_name", roleName) }
+
+        return XtrackLoginResult(
+            user = enrichedUser,
+            locations = locations,
+            warnings = warnings
+        )
+    }
+
+    private fun loginFailure(command: String, error: Exception): String {
+        val statusCode = Regex("HTTP (\\d{3})").find(error.message.orEmpty())?.groupValues?.get(1)
+        return if (statusCode != null) {
+            "$command falhou: HTTP $statusCode"
+        } else {
+            "$command falhou: ${error.message ?: "erro inesperado"}"
         }
     }
 

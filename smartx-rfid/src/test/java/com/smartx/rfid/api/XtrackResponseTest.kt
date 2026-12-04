@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.security.MessageDigest
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicReference
 
@@ -133,6 +134,30 @@ class XtrackResponseTest {
         val users = runBlocking { client.getUsers("UNKNOWN") }
 
         assertEquals(emptyList<Map<String, Any?>>(), users)
+    }
+
+    @Test
+    fun `login preserves username casing in GetUser filter`() {
+        val passwordHash = MessageDigest.getInstance("MD5")
+            .digest("GABRIEL".toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { byte -> "%02X".format(byte) }
+        val firstRequest = AtomicReference<String>()
+        val response = """{"data":[{"LOGIN":"GABRIEL","PASSWORD":"$passwordHash","ROLE":"1"}]}"""
+
+        withResponse(
+            response,
+            requestCount = 3,
+            requestObserver = { body -> firstRequest.compareAndSet(null, body) }
+        ) { client ->
+            val result = runBlocking { client.login("gabriel", "gabriel") }
+
+            assertTrue(result.isSuccess)
+        }
+
+        val userFilter = JSONObject(firstRequest.get())
+            .getJSONObject("data")
+            .getJSONObject("user")
+        assertEquals("gabriel", userFilter.getString("LOGIN"))
     }
 
     @Test

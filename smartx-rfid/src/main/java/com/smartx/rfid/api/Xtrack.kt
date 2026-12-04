@@ -309,7 +309,9 @@ class Xtrack(baseUrl: String, apiKey: String? = null) {
 
         return try {
             val expectedPasswordHash = md5(normalizedPassword)
-            val user = getUsers(normalizedUsername).firstOrNull {
+            // Preserve the caller's casing in the server-side filter; some Xtrack instances
+            // treat LOGIN filters as case-sensitive even though local credential matching is not.
+            val user = getUsers(username.trim()).firstOrNull {
                 it["login"]?.toString()?.trim()?.uppercase(Locale.ROOT) == normalizedUsername &&
                     it["password"]?.toString()?.uppercase(Locale.ROOT) == expectedPasswordHash
             } ?: return XtrackLoginResult(error = "Usuário ou senha inválidos")

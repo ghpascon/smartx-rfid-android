@@ -24,6 +24,12 @@ object X714ConnectionParams {
     const val BLE_MTU = "ble_mtu"
     const val SETUP_TIMEOUT_MS = "setup_timeout_ms"
     const val WAIT_SETUP_DONE = "wait_setup_done"
+    const val RF_MODE = "rf_mode"
+    const val READ_TID = "read_tid"
+    const val Q_VALUE = "q_value"
+    const val INV_TARGET = "inv_target"
+    const val SCAN_TIME = "scan_time"
+    const val INV_MASK = "inv_mask"
 
     /** Velocidades seriais aceitas como sugestão. */
     val BAUD_RATES = listOf(9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)
@@ -64,6 +70,13 @@ object X714ConnectionParams {
 
     /** Parâmetros comuns a BLE e serial: configuração enviada ao leitor ao conectar. */
     private fun commonParams(): List<ReaderParam> = listOf(
+        int(RF_MODE, "RF mode", "rf", 0, 255, null, 5, "Modo RF do leitor (enviado como #rf_mode:N)."),
+        bool(READ_TID, "Ler TID", true, "rf", "Inclui o TID na leitura (#read_tid)."),
+        int(Q_VALUE, "Valor Q", "rf", 0, 15, null, 4, "Valor Q do inventário (#q_value)."),
+        choice(INV_TARGET, "Target do inventário", "rf", listOf(ParamOption("a"), ParamOption("b")), "a"),
+        int(SCAN_TIME, "Tempo de varredura", "rf", 0, 255, "x100 ms", 0, "0 = padrão do leitor."),
+        text(INV_MASK, "Filtro do inventário", "rf",
+            description = "Vazio = desligado (#inv_mask:off). Formato: memória;[endereço;]hex. Exemplo: epc;e280"),
         int(SETUP_TIMEOUT_MS, "Tempo limite do setup", "connection", 1_000, 120_000, "ms", 15_000,
             "Tempo esperando o leitor concluir o setup (#setup_done).", advanced = true),
         bool(WAIT_SETUP_DONE, "Aguardar #setup_done", true, "connection",
@@ -80,7 +93,7 @@ object X714ConnectionParams {
     private fun serialParams(ports: List<String>): List<ReaderParam> = listOf(
         ReaderParam.connectTimeout(5_000),
         text(SERIAL_PORT, "Porta serial", "serial",
-            description = "Caminho do dispositivo (ex.: /dev/ttyS1, /dev/ttyACM0). Vazio = detecta ttyACM*/ttyUSB*.",
+            description = "Caminho do dispositivo (ex.: /dev/ttyS1, /dev/ttyACM0). Vazio = detecta a porta do X714 (USB VID 1 / PID 1), senão ttyACM*/ttyUSB*.",
             options = ports.map { ParamOption(it) }),
         choice(SERIAL_BAUD, "Baud rate", "serial", BAUD_RATES.map { ParamOption(it.toString()) }, "115200"),
         bool(SERIAL_CONFIGURE, "Configurar a porta (stty)", true, "serial",
@@ -129,6 +142,14 @@ object X714ConnectionParams {
 
         // Padrões fixos (não configuráveis): garantem o comportamento esperado pela biblioteca.
         out += FIXED_COMMANDS
+
+        out += "#rf_mode:${values.getInt(RF_MODE, 5)}"
+        out += "#read_tid:${if (values.getBoolean(READ_TID, true)) "on" else "off"}"
+        out += "#q_value:${values.getInt(Q_VALUE, 4)}"
+        out += "#inv_target:${values.getString(INV_TARGET)?.trim()?.lowercase()?.takeIf { it == "a" || it == "b" } ?: "a"}"
+        out += "#scan_time:${values.getInt(SCAN_TIME, 0)}"
+        val mask = values.getString(INV_MASK)?.trim().orEmpty()
+        out += if (mask.isEmpty()) "#inv_mask:off" else "#inv_mask:$mask"
 
         out += if (values.getBoolean(WAIT_SETUP_DONE, true)) "#setup_reader" else "#ping"
         return out

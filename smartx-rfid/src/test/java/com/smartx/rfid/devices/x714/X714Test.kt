@@ -30,7 +30,8 @@ class X714Test {
             "#gpi_start:off", "#protected_inventory:off", "#hotspot:on", "#webhook:off", "#buzzer:on", "#prefix:"
         ).forEach { assertTrue("faltou $it em $cmds", it in cmds) }
         assertEquals("#setup_reader", cmds.last())
-        assertFalse(cmds.any { it.startsWith("#rf_mode") || it.startsWith("#q_value") })
+        listOf("#rf_mode:5", "#read_tid:on", "#q_value:4", "#inv_target:a", "#scan_time:0", "#inv_mask:off")
+            .forEach { assertTrue("faltou $it em $cmds", it in cmds) }
     }
 
     @Test
@@ -38,7 +39,7 @@ class X714Test {
         val keys = X714ConnectionParams.schema(ConnectionOption.BLUETOOTH).map { it.key }.toSet()
         listOf(
             "simple_send", "always_send", "keyboard", "decode_gtin", "gpi_start", "protected_inventory",
-            "hotspot", "wifi_ssid", "webhook", "write_retry", "extra_commands", "rf_mode", "q_value",
+            "hotspot", "wifi_ssid", "webhook", "write_retry", "extra_commands",
             "buzzer", "prefix", "antennas", "sync_read_tid"
         ).forEach { assertFalse("$it não deveria ser configurável", it in keys) }
 
@@ -50,15 +51,19 @@ class X714Test {
     }
 
     @Test
-    fun `setup is the fixed commands plus the final command`() {
+    fun `setup is the fixed commands, the RF params and the final command`() {
+        val rf = listOf("#rf_mode:5", "#read_tid:on", "#q_value:4", "#inv_target:a", "#scan_time:0", "#inv_mask:off")
         assertEquals(
-            X714ConnectionParams.FIXED_COMMANDS + "#setup_reader",
+            X714ConnectionParams.FIXED_COMMANDS + rf + "#setup_reader",
             X714ConnectionParams.setupCommands(defaults())
         )
         assertEquals(
-            X714ConnectionParams.FIXED_COMMANDS + "#ping",
+            X714ConnectionParams.FIXED_COMMANDS + rf + "#ping",
             X714ConnectionParams.setupCommands(defaults().withAll(mapOf("wait_setup_done" to false)))
         )
+        assertTrue("#inv_mask:epc;e280" in X714ConnectionParams.setupCommands(
+            defaults().withAll(mapOf("inv_mask" to "epc;e280", "rf_mode" to 3))
+        ))
     }
 
     @Test

@@ -80,6 +80,12 @@ interface IRfidReader {
     val commands: ReaderCommands? get() = null
 
     /**
+     * Configuração atual lida do próprio leitor (chave → valor, ex.: `rf_mode` → `5`) e informações do
+     * módulo. Vazio quando o leitor não expõe isso ou não está conectado.
+     */
+    suspend fun readDeviceInfo(): Map<String, String> = emptyMap()
+
+    /**
      * Aplica a escolha de conexão (opção, dispositivo e parâmetros) antes de [connect].
      * A implementação padrão repassa o endereço aos leitores BLE; leitores com parâmetros
      * próprios sobrescrevem e leem [resolveConnectionParams].

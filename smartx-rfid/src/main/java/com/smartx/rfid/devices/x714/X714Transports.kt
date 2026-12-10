@@ -397,16 +397,15 @@ internal class X714SerialTransport(
 
     override suspend fun open(timeoutMs: Long): Boolean = withContext(Dispatchers.IO) {
         closing = false
-        val explicit = port?.takeIf { it.isNotBlank() }
-        val path = explicit ?: autodetect()
-        if (path == null) {
-            log("ERRO: nenhuma porta serial encontrada (USB 0001:0001, ttyACM*/ttyUSB*). Informe 'serial_port'.")
-            return@withContext false
+        val auto = port?.takeIf { it.isNotBlank() } == null
+        val path = port?.takeIf { it.isNotBlank() } ?: findByUsbId()?.also {
+            log("Porta do X714 encontrada pelo USB (VID $X714_VID / PID $X714_PID): $it")
+        } ?: autodetect()?.also {
+            if (auto) log("AVISO: X714 (VID $X714_VID / PID $X714_PID) não encontrado pelo USB — usando $it")
         }
-        if (explicit == null) {
-            val usb = usbIdOf(path.removePrefix("/dev/"))
-            log("Porta detectada automaticamente: $path" +
-                (usb?.let { String.format(" (USB %04x:%04x)", it.first, it.second) } ?: ""))
+        if (path == null) {
+            log("ERRO: nenhuma porta serial encontrada (X714 VID $X714_VID / PID $X714_PID, ttyACM*/ttyUSB*). Informe 'serial_port'.")
+            return@withContext false
         }
         if (!isValidPortPath(path)) {
             log("ERRO: caminho de porta inválido: $path (use /dev/<nome>)")
@@ -515,6 +514,8 @@ internal class X714SerialTransport(
     }
 
     companion object {
+        const val X714_VID = 1
+        const val X714_PID = 1
         private const val POLL_MS = 15L
         private val PORT_PATH = Regex("^/dev/[A-Za-z0-9_.\\-/]+$")
 
@@ -532,37 +533,29 @@ internal class X714SerialTransport(
                 .orEmpty()
         }
 
-        /** USB ID do X714 (VID 0x0001 / PID 0x0001), lido em /sys/class/tty/<porta>/device/../idVendor|idProduct. */
-        private const val X714_USB_VID = 0x0001
-        private const val X714_USB_PID = 0x0001
+        /** Porta USB CDC do X714 (VID 1 / PID 1), lida do sysfs; null se não houver ou não for legível. */
+        fun findByUsbId(vid: Int = X714_VID, pid: Int = X714_PID): String? {
+            fun hex(f: File): Int? = try {
+                f.takeIf { it.isFile }?.readText()?.trim()?.toIntOrNull(16)
+            } catch (e: Exception) { null }
 
-        /** Lê idVendor/idProduct do dispositivo USB dono da porta (sobe a partir de /sys/class/tty/<nome>/device). */
-        internal fun usbIdOf(portName: String): Pair<Int, Int>? {
-            return try {
-                var dir: File? = File("/sys/class/tty/$portName/device").canonicalFile
-                var depth = 0
-                while (dir != null && depth < 6) {
-                    val vid = File(dir, "idVendor")
-                    val pid = File(dir, "idProduct")
-                    if (vid.isFile && pid.isFile) {
-                        return vid.readText().trim().toInt(16) to pid.readText().trim().toInt(16)
-                    }
-                    dir = dir.parentFile
-                    depth++
+            val ttys = File("/sys/class/tty").listFiles()
+                ?.filter { it.name.startsWith("ttyACM") || it.name.startsWith("ttyUSB") }
+                ?.sortedBy { it.name }
+                .orEmpty()
+            for (tty in ttys) {
+                var dir: File? = try { File(tty, "device").canonicalFile } catch (e: Exception) { null }
+                repeat(4) {
+                    val d = dir ?: return@repeat
+                    if (hex(File(d, "idVendor")) == vid && hex(File(d, "idProduct")) == pid) return "/dev/${tty.name}"
+                    dir = d.parentFile
                 }
-                null
-            } catch (_: Exception) {
-                null
             }
+            return null
         }
 
-        /** Porta cujo dispositivo USB tem o VID/PID do X714 (0001:0001), se houver. */
-        fun findByUsbId(vid: Int = X714_USB_VID, pid: Int = X714_USB_PID): String? =
-            listPorts().firstOrNull { usbIdOf(it.removePrefix("/dev/")) == (vid to pid) }
-
-        /** Porta do X714 por USB ID (VID 1 / PID 1); senão a primeira USB CDC (ttyACM*, depois ttyUSB*). */
+        /** Primeira porta USB CDC encontrada (ttyACM*, depois ttyUSB*). */
         fun autodetect(): String? {
-            findByUsbId()?.let { return it }
             val ports = listPorts()
             return ports.firstOrNull { it.startsWith("/dev/ttyACM") }
                 ?: ports.firstOrNull { it.startsWith("/dev/ttyUSB") }

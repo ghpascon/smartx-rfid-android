@@ -325,7 +325,8 @@ Parâmetros de conexão dos leitores:
 O X714 aceita `ConnectionOption.BLUETOOTH` (exige o MAC) e `ConnectionOption.SERIAL` (UART integrada do coletor, sem dispositivo). O protocolo de texto é o mesmo ([commands.md](../commands.md)). Parâmetros principais (a lista completa vem de `manager.connectionSchemas("X714")`):
 
 - Transporte: `connect_timeout_ms`, `setup_timeout_ms`, `wait_setup_done`; BLE `ble_mtu`; serial `serial_port` (vazio = detecta `ttyACM*`/`ttyUSB*`), `serial_baud` (115200), `serial_configure`, `command_interval_ms`.
-- RF (grupo `rf`, enviados após o leitor fixo): `rf_mode` (5), `read_tid` (ligado), `q_value` (4), `inv_target` (a), `scan_time` (0) e `inv_mask` (vazio = `off`; formato `epc;e280`).
+- Serial automática: sem `serial_port`, a porta é a `ttyACM*`/`ttyUSB*` cujo USB tem VID 1 e PID 1 (lido em `/sys/class/tty`); se não achar, usa a primeira `ttyACM*`/`ttyUSB*`.
+- Configuração do leitor: `manager.readDeviceInfo()` (ou `reader.readDeviceInfo()`) executa `#get_reader_info` e `#get_config` e devolve chave → valor (`rf_mode`, `read_tid`, `q_value`, `inv_target`, `scan_time`, `inv_mask`, versão...). Ajustes RF são feitos por `reader.commands`.
 - Leitor fixo (sempre enviado, sem opção de alterar; `X714ConnectionParams.FIXED_COMMANDS`): envio simplificado desligado, `always_send` ligado, teclado HID e GTIN desligados, leitura automática e GPI do leitor desligados, inventário protegido desligado, hotspot ligado, webhook desligado, buzzer ligado e prefixo limpo. Potência e sessão vêm do `ReaderConfig`; qualquer outro ajuste (RF, rede, escrita) é feito pelo catálogo `reader.commands`.
 
 A porta serial exige permissão de leitura/escrita em `/dev/tty*` para o app. `X714Reader.listSerialPorts()` lista as portas candidatas.

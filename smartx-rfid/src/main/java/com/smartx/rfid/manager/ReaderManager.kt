@@ -102,6 +102,9 @@ class ReaderManager(
     /** Canal de comandos do leitor conectado (catálogo + execução), se ele oferecer. */
     val commands: ReaderCommands? get() = activeReader?.commands
 
+    /** Configuração e informações lidas do leitor conectado (ex.: `rf_mode`, `q_value`, versão). */
+    suspend fun readDeviceInfo(): Map<String, String> = activeReader?.readDeviceInfo().orEmpty()
+
     /**
      * Conecta ao [reader] tentando até [maxAttempts] vezes (ou `request.maxAttempts`). O [request]
      * traz opção, endereço e parâmetros específicos do leitor; ele é validado antes de conectar.

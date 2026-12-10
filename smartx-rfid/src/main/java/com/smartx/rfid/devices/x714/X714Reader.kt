@@ -63,6 +63,21 @@ class X714Reader : IRfidReader {
     /** Comandos do X714 (catálogo, execução e envio cru), idênticos em BLE e serial. */
     override val commands: ReaderCommands get() = commandChannel
 
+    /**
+     * Lê do leitor a configuração atual (`#get_config`: rf_mode, q_value, read_tid, inv_target,
+     * scan_time, inv_mask...) e a identificação do módulo (`#get_reader_info`), em chave → valor.
+     */
+    override suspend fun readDeviceInfo(): Map<String, String> {
+        if (_connectionState.value != ReaderConnectionState.CONNECTED) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (id in listOf("get_reader_info", "get_config")) {
+            val r = commandChannel.execute(id)
+            out += r.fields().filterKeys { it != "cfg" && it != "reader_info" }
+            out += r.assignments()
+        }
+        return out
+    }
+
     // Padrão sem prepareConnection(): BLE com os valores padrão (mesmo setup de sempre).
     @Volatile private var settings: X714Settings = X714Settings.from(
         ConnectionOption.BLUETOOTH,

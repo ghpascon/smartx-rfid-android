@@ -30,7 +30,6 @@ import android.widget.TextView
 import com.smartx.rfid.ble.BleDevice
 import com.smartx.rfid.ble.BlePermissions
 import com.smartx.rfid.ble.BleScanner
-import com.smartx.rfid.core.CommandResult
 import com.smartx.rfid.core.ConnectionOption
 import com.smartx.rfid.core.ConnectionRequest
 import com.smartx.rfid.core.IRfidReader
@@ -323,6 +322,13 @@ class ReaderTestActivity : Activity() {
         cmdSpinner.setItems(cmdSpecs.map { "${it.group}  ·  ${it.label}${if (it.dangerous) "  (!)" else ""}" })
         cmdCard.visibility = View.VISIBLE
         cmdLinesJob = uiScope.launch { cmds.lines.collect { log("leitor: $it") } }
+        uiScope.launch {
+            val info = reader.readDeviceInfo()
+            if (info.isNotEmpty()) {
+                log("Configura\u00e7\u00e3o lida do leitor (${info.size}):")
+                info.forEach { (k, v) -> log("  $k = $v") }
+            }
+        }
     }
 
     private fun onCommandSelected(index: Int) {
@@ -338,18 +344,7 @@ class ReaderTestActivity : Activity() {
         uiScope.launch {
             val r = cmds.execute(spec.id, args)
             log("CMD ${spec.id} -> ${if (r.ok) "ok" else r.error}  [${r.command}]")
-            logCommandResult(r)
         }
-    }
-
-    /** Mostra o que o leitor respondeu (campos #chave:valor, pares chave=valor e linhas cruas). */
-    private fun logCommandResult(r: CommandResult) {
-        val fields = r.fields()
-        val pairs = r.assignments()
-        fields.forEach { (k, v) -> log("   $k = $v") }
-        pairs.filterKeys { it !in fields }.forEach { (k, v) -> log("   $k = $v") }
-        if (fields.isEmpty() && pairs.isEmpty()) r.lines.forEach { log("   $it") }
-        if (r.timedOut) log("   (tempo esgotado)")
     }
 
     private fun sendRawCommand() {
@@ -359,7 +354,6 @@ class ReaderTestActivity : Activity() {
         uiScope.launch {
             val r = cmds.sendRaw(text)
             log("RAW $text -> ${if (r.ok) "ok" else r.error}")
-            logCommandResult(r)
         }
     }
 

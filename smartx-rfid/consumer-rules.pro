@@ -10,6 +10,7 @@
 -keep class com.nlscan.** { *; }
 -keep class aidc.** { *; }
 -keep class com.zguang.** { *; }
+-keep class com.hoho.android.usbserial.** { *; }
 -dontwarn com.rscja.**
 -dontwarn com.honeywell.**
 -dontwarn com.zebra.**

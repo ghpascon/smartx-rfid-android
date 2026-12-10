@@ -14,4 +14,7 @@
     <!-- Necessária para scan BLE em API 23–30 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
 
+    <!-- Serial USB do X714 (usb-serial-for-android). required=false: o app continua instalável em aparelhos sem USB host. -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+
 </manifest>

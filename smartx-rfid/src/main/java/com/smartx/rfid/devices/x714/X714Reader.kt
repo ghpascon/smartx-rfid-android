@@ -253,10 +253,21 @@ class X714Reader : IRfidReader {
                 X714BleTransport(context, mac, s.bleMtu, ::log, ::processIncoming, ::handleClosed)
             }
 
-            X714Link.SERIAL -> X714SerialTransport(
-                s.serialPort, s.serialBaud, s.serialConfigure, s.commandIntervalMs,
-                ::log, ::processIncoming, ::handleClosed
-            )
+            X714Link.SERIAL -> {
+                val usbHost = X714UsbTransport.hasUsbHost(context)
+                log("USB host ${if (usbHost) "suportado" else "NÃO suportado"} neste aparelho")
+                if (s.serialPort.isNullOrBlank() && usbHost && X714UsbTransport.findDriver(context) != null) {
+                    X714UsbTransport(
+                        context, s.serialBaud, s.commandIntervalMs,
+                        ::log, ::processIncoming, ::handleClosed
+                    )
+                } else {
+                    X714SerialTransport(
+                        s.serialPort, s.serialBaud, s.serialConfigure, s.commandIntervalMs,
+                        ::log, ::processIncoming, ::handleClosed
+                    )
+                }
+            }
         }
 
         _connectionState.value = ReaderConnectionState.CONNECTING

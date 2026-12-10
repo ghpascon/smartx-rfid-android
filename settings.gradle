@@ -26,6 +26,12 @@ dependencyResolutionManagement {
             name = "vendorSdks"
             url = uri("vendor-sdks/repo")
         }
+        // usb-serial-for-android (transporte USB host do X714 serial).
+        maven {
+            name = "jitpack"
+            url = uri("https://jitpack.io")
+            content { includeGroup("com.github.mik3y") }
+        }
     }
 }
 

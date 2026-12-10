@@ -13,6 +13,7 @@ import com.smartx.rfid.core.ReaderConnectionState
  * @property isInventorying true enquanto o inventário estiver rodando
  * @property config última configuração lida/aplicada no leitor ativo
  * @property lastError mensagem do último erro de conexão (limpe com `clearError()`)
+ * @property isReconnecting true enquanto o manager tenta religar sozinho um leitor que caiu
  */
 data class ReaderManagerState(
     val activeReader: IRfidReader? = null,
@@ -20,7 +21,8 @@ data class ReaderManagerState(
     val isConnecting: Boolean = false,
     val isInventorying: Boolean = false,
     val config: ReaderConfig = ReaderConfig(),
-    val lastError: String? = null
+    val lastError: String? = null,
+    val isReconnecting: Boolean = false
 ) {
     val isConnected: Boolean get() = connectionState == ReaderConnectionState.CONNECTED
 }

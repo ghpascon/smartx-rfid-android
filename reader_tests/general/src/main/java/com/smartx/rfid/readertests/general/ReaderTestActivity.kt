@@ -256,7 +256,7 @@ class ReaderTestActivity : Activity() {
         val reader = selectedReader ?: return log("Nenhum leitor selecionado.")
         val option = selectedOption
         var address: String? = null
-        if (reader.isBle || option?.requiresDevice == true) {
+        if (option?.requiresDevice ?: reader.isBle) {
             if (!ensureBlePermissions()) return
             address = selectedDevice?.address ?: return log("Escolha um dispositivo (BUSCAR) antes de conectar.")
         }
@@ -373,7 +373,7 @@ class ReaderTestActivity : Activity() {
         val visible = params.filter { includeAdvanced || !it.advanced }
         if (visible.isEmpty()) {
             box.addView(TextView(this).apply {
-                text = if (params.isEmpty()) "Sem parâmetros." else "Somente parâmetros avançados."
+                text = if (params.isEmpty()) "Automático: sem parâmetros." else "Somente parâmetros avançados."
                 textSize = 12f
                 setTextColor(COLOR_MUTED)
             })
@@ -535,7 +535,7 @@ class ReaderTestActivity : Activity() {
     }
 
     private fun updateBleRow() {
-        val needsDevice = selectedReader?.isBle == true || selectedOption?.requiresDevice == true
+        val needsDevice = selectedOption?.requiresDevice ?: (selectedReader?.isBle == true)
         bleRow.visibility = if (needsDevice) View.VISIBLE else View.GONE
     }
 

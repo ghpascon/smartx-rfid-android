@@ -76,25 +76,21 @@ object X714ConnectionParams {
             "Quanto maior, menos pacotes por comando.", advanced = true)
     )
 
-    /** Parâmetros da porta serial; sugestões de porta vêm do /dev do aparelho. */
-    private fun serialParams(ports: List<String>): List<ReaderParam> = listOf(
-        ReaderParam.connectTimeout(5_000),
-        text(SERIAL_PORT, "Porta serial", "serial",
-            description = "Caminho do dispositivo (ex.: /dev/ttyS1, /dev/ttyACM0). Vazio = detecta ttyACM*/ttyUSB*.",
-            options = ports.map { ParamOption(it) }),
-        choice(SERIAL_BAUD, "Baud rate", "serial", BAUD_RATES.map { ParamOption(it.toString()) }, "115200"),
-        bool(SERIAL_CONFIGURE, "Configurar a porta (stty)", true, "serial",
-            "Ajusta baud e modo raw com 'stty'. Desligue se a porta já vier configurada.", true),
-        int(COMMAND_INTERVAL_MS, "Intervalo entre comandos", "serial", 0, 1_000, "ms", 20,
-            "Pausa entre comandos de setup para não estourar o buffer da UART.", true)
-    )
+    /**
+     * Serial: totalmente automática, sem parâmetros na tela. A porta é a do USB com VID 1 / PID 1
+     * (veja [X714SerialTransport.findByUsbId]), a 115200 bps, com setup e tempos padrão. As chaves
+     * [SERIAL_PORT], [SERIAL_BAUD], [SERIAL_CONFIGURE] e [COMMAND_INTERVAL_MS] ainda são aceitas em
+     * `ConnectionRequest.params` como ajuste manual, mas não são oferecidas.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    private fun serialParams(ports: List<String>): List<ReaderParam> = emptyList()
 
     /** Opções de conexão do X714: Bluetooth (NUS) e serial integrada. */
     val connectionOptions: List<ConnectionOption> = listOf(ConnectionOption.BLUETOOTH, ConnectionOption.SERIAL)
 
     /** Schema de parâmetros para a [option] (null = Bluetooth). */
     fun schema(option: ConnectionOption?, serialPorts: List<String> = emptyList()): List<ReaderParam> =
-        if (option?.id == ConnectionOption.SERIAL.id) serialParams(serialPorts) + commonParams()
+        if (option?.id == ConnectionOption.SERIAL.id) serialParams(serialPorts)
         else bleParams + commonParams()
 
     // ------------------------------------------------------------------------

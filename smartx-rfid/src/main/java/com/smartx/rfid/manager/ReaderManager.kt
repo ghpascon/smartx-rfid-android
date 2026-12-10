@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -65,6 +66,18 @@ class ReaderManager(
 
     @Volatile private var logStartMs = System.currentTimeMillis()
     private val observeJobs = mutableListOf<Job>()
+
+    /**
+     * Religa sozinho o leitor que caiu (não chamado por [disconnect]), com o mesmo [ConnectionRequest],
+     * após [reconnectDelayMs] e com espera dobrando até [reconnectMaxDelayMs]. Continua tentando até
+     * conectar ou até [disconnect]. Ao religar, reaplica a última configuração.
+     */
+    @Volatile var autoReconnect: Boolean = true
+    @Volatile var reconnectDelayMs: Long = 3_000L
+    @Volatile var reconnectMaxDelayMs: Long = 30_000L
+
+    @Volatile private var lastRequest: ConnectionRequest? = null
+    private var reconnectJob: Job? = null
 
     fun findById(readerId: String): IRfidReader? = readers.firstOrNull { it.readerId == readerId }
 
@@ -163,10 +176,13 @@ class ReaderManager(
             }
 
             if (ok) {
+                lastRequest = request
+                reconnectJob?.cancel()
                 _state.update {
                     it.copy(
                         activeReader = reader,
                         isConnecting = false,
+                        isReconnecting = false,
                         connectionState = ReaderConnectionState.CONNECTED
                     )
                 }
@@ -203,6 +219,8 @@ class ReaderManager(
     /** Para o inventário, desconecta o leitor ativo e limpa as tags. */
     suspend fun disconnect() {
         val reader = activeReader ?: return
+        lastRequest = null // desconexão pedida pelo app: nada de reconectar
+        reconnectJob?.cancel()
         runCatching {
             if (reader.isInventorying()) reader.stopInventory()
             reader.disconnect()
@@ -214,7 +232,8 @@ class ReaderManager(
             it.copy(
                 activeReader = null,
                 connectionState = ReaderConnectionState.DISCONNECTED,
-                isInventorying = false
+                isInventorying = false,
+                isReconnecting = false
             )
         }
     }
@@ -354,6 +373,9 @@ class ReaderManager(
                         isInventorying = if (s == ReaderConnectionState.DISCONNECTED) false else it.isInventorying
                     )
                 }
+                if (s == ReaderConnectionState.DISCONNECTED || s == ReaderConnectionState.ERROR) {
+                    scheduleReconnect(reader)
+                }
             }
         }
         // Inventário pode mudar sem comando do app (ex.: gatilho BLE do X714)
@@ -363,6 +385,46 @@ class ReaderManager(
             }
         }
         tags.attach(reader.tagFlow)
+    }
+
+    private fun scheduleReconnect(reader: IRfidReader) {
+        val request = lastRequest ?: return
+        if (!autoReconnect || activeReader !== reader) return
+        if (reconnectJob?.isActive == true) return
+        reconnectJob = scope.launch {
+            _state.update { it.copy(isReconnecting = true) }
+            var wait = reconnectDelayMs.coerceAtLeast(500L)
+            var attempt = 0
+            try {
+                while (isActive && activeReader === reader && lastRequest != null && autoReconnect) {
+                    attempt++
+                    log("Conexão perdida — reconectando em ${wait / 1000.0}s (tentativa $attempt)...")
+                    delay(wait)
+                    if (activeReader !== reader || lastRequest == null) break
+                    reader.prepareConnection(request)
+                    reader.logSink = { msg -> log(msg) }
+                    val ok = try {
+                        reader.connect(appContext)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e(TAG, "reconnect reader=${reader.readerId}", e)
+                        false
+                    } finally {
+                        reader.logSink = null
+                    }
+                    if (ok) {
+                        _state.update { it.copy(connectionState = ReaderConnectionState.CONNECTED, isReconnecting = false) }
+                        runCatching { reader.applyConfig(_state.value.config) }
+                        log("✓ Reconectado ao ${reader.displayName}")
+                        return@launch
+                    }
+                    wait = (wait * 2).coerceAtMost(reconnectMaxDelayMs.coerceAtLeast(wait))
+                }
+            } finally {
+                _state.update { it.copy(isReconnecting = false) }
+            }
+        }
     }
 
     private fun stopObserving() {

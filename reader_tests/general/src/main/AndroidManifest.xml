@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- A Zebra exige API 29+; nos demais aparelhos (ex.: C72, API 27) ela só não funciona. -->
+    <uses-sdk tools:overrideLibrary="com.zebra.rfid.api3" />
+
     <application
         android:allowBackup="false"
         android:label="Reader Test"

@@ -163,4 +163,47 @@ class ReaderManagerTest {
         assertSame(b, manager.findById("B"))
         assertNull(manager.findById("Z"))
     }
+
+    @Test
+    fun `invalid connection params are rejected before connecting`() = runTest {
+        val reader = FakeReader()
+        reader.paramSchema = listOf(
+            com.smartx.rfid.core.ReaderParam("n", "Número", com.smartx.rfid.core.ParamType.INT, min = 1, max = 5)
+        )
+        val manager = ReaderManager(context, listOf(reader), backgroundScope)
+
+        val bad = ConnectionRequest.of(null, null, "n" to 9)
+        assertFalse(manager.connect(reader, bad, retryDelayMs = 0))
+        assertEquals(0, reader.connectCalls)
+        assertNotNull(manager.state.value.lastError)
+        assertFalse(manager.state.value.isConnecting)
+
+        assertTrue(manager.connect(reader, ConnectionRequest.of(null, null, "n" to 3), retryDelayMs = 0))
+        assertEquals(3, reader.lastRequest?.params?.getInt("n"))
+    }
+
+    @Test
+    fun `initialConfig is applied instead of the reader config and attempts come from the request`() = runTest {
+        val reader = FakeReader(failuresBeforeSuccess = 4)
+        val manager = ReaderManager(context, listOf(reader), backgroundScope)
+        val request = ConnectionRequest(
+            initialConfig = ReaderConfig(txPower = 12, session = 3), maxAttempts = 5, retryDelayMs = 0
+        )
+
+        assertTrue(manager.connect(reader, request))
+        assertEquals(5, reader.connectCalls)
+        assertEquals(12, manager.state.value.config.txPower)
+        assertEquals(12, reader.appliedConfigs.single().txPower)
+    }
+
+    @Test
+    fun `connect by id and unknown id`() = runTest {
+        val reader = FakeReader(readerId = "A")
+        val manager = ReaderManager(context, listOf(reader), backgroundScope)
+
+        assertFalse(manager.connect("Z"))
+        assertNotNull(manager.state.value.lastError)
+        assertTrue(manager.connect("A", retryDelayMs = 0))
+        assertSame(reader, manager.activeReader)
+    }
 }

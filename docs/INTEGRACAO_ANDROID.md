@@ -279,7 +279,69 @@ private fun connectTo(reader: IRfidReader, device: BleDevice) {
 
 O leitor **Zebra** também aceita `ConnectionOption.SERIAL`. O **NEWLAND** aceita `INTEGRATED` (PDA Newland, porta serial) e `BLUETOOTH` (leitor externo, exige o MAC). Quando `reader.connectionOptions` tiver mais de uma opção, pergunte ao usuário qual usar.
 
-### 5.4 Reconexão automática
+### 5.4 Conectar passando parâmetros (qualquer leitor, sem hard code)
+
+Cada leitor declara os parâmetros que aceita ao conectar. O app lê o esquema, monta a tela e devolve os valores no `ConnectionRequest`; nada precisa ser fixo no app.
+
+```kotlin
+// 1) Descobrir o que o leitor aceita (uma entrada por opção de conexão)
+val schemas: List<ConnectionSchema> = manager.connectionSchemas("X714")
+val serial = schemas.first { it.option.id == "serial" }
+serial.groups().forEach { (grupo, params) ->      // agrupa por tela/seção
+    params.filter { !it.advanced }.forEach { p ->
+        // p.key, p.label, p.type (BOOLEAN/INT/TEXT/PASSWORD/CHOICE), p.defaultValue,
+        // p.options, p.min/max/unit, p.description, p.pattern, p.multiline
+    }
+}
+
+// 2) Montar o pedido com os valores escolhidos (chaves ausentes usam o padrão)
+val request = serial.defaultRequest()
+    .withParam("serial_port", "/dev/ttyS1")
+    .withParam("serial_baud", 115200)
+    .copy(
+        initialConfig = ReaderConfig(txPower = 25, session = 1), // aplicada ao conectar
+        maxAttempts = 3, retryDelayMs = 1000
+    )
+
+// 3) Conectar (valida os parâmetros antes; erros ficam em state.lastError)
+val ok = manager.connect("X714", request)
+```
+
+Para persistir a escolha do usuário: `request.toMap()` devolve um `Map<String, String>` (SharedPreferences/DataStore/JSON) e `ConnectionRequest.fromMap(mapa, reader.connectionOptions)` o restaura. O mapa pode conter senhas (ex.: `wifi_password`): proteja o armazenamento.
+
+Parâmetros de conexão dos leitores:
+
+| Leitor                          | Parâmetros                                     |
+| ------------------------------- | ---------------------------------------------- |
+| IH25, TSL1128, NEWLAND, CF-H301 | `connect_timeout_ms`; CF-H301 também `mtu`     |
+| ZEBRA                           | `unique_tag_report`, `handheld_trigger_events` |
+| XR2                             | `power_on_delay_ms`, `configure_scan_keys`     |
+| P80                             | `release_scan_keys`                            |
+| C72, SIMULATOR                  | nenhum                                         |
+| X714                            | ver 5.5                                        |
+
+### 5.5 X714: Bluetooth ou serial integrada
+
+O X714 aceita `ConnectionOption.BLUETOOTH` (exige o MAC) e `ConnectionOption.SERIAL` (UART integrada do coletor, sem dispositivo). O protocolo de texto é o mesmo ([commands.md](../commands.md)). Parâmetros principais (a lista completa vem de `manager.connectionSchemas("X714")`):
+
+- Transporte: `connect_timeout_ms`, `setup_timeout_ms`, `wait_setup_done`; BLE `ble_mtu`; serial `serial_port` (vazio = detecta `ttyACM*`/`ttyUSB*`), `serial_baud` (115200), `serial_configure`, `command_interval_ms`.
+- Leitor fixo (sempre enviado, sem opção de alterar; `X714ConnectionParams.FIXED_COMMANDS`): envio simplificado desligado, `always_send` ligado, teclado HID e GTIN desligados, leitura automática e GPI do leitor desligados, inventário protegido desligado, hotspot ligado, webhook desligado, buzzer ligado e prefixo limpo. Potência e sessão vêm do `ReaderConfig`; qualquer outro ajuste (RF, rede, escrita) é feito pelo catálogo `reader.commands`.
+
+A porta serial exige permissão de leitura/escrita em `/dev/tty*` para o app. `X714Reader.listSerialPorts()` lista as portas candidatas.
+
+### 5.6 Comandos do leitor (catálogo dinâmico)
+
+Leitores com protocolo de comandos (X714) expõem `reader.commands` (`manager.commands` para o ativo): `catalog` (`ReaderCommandSpec` com id, grupo, parâmetros tipados e se é perigoso), `execute(id, args)`, `sendRaw(texto)` e `lines` (respostas e eventos). Assim o app monta menus de diagnóstico sem conhecer o protocolo:
+
+```kotlin
+val cmds = manager.commands ?: return
+val r = cmds.execute("read_power", mapOf("value" to 28))
+if (!r.ok) showError(r.error)
+val info = cmds.execute("get_info").fields()   // name, version, bt_mac...
+cmds.execute("kill", mapOf("kill_pwd" to "12345678", "type" to "epc", "value" to epc, "confirm" to true)) // irreversível: exige confirm (veja o catálogo para os parâmetros)
+```
+
+### 5.7 Reconexão automática
 
 Se `reader.capabilities.supportsAutoReconnect` for `true`, o app pode guardar o ID (e, em BLE, o MAC) do último leitor e conectar de novo ao abrir. Quando for `false` (como no Zebra), peça ao usuário para escolher novamente.
 

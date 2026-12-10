@@ -3,9 +3,12 @@ package com.smartx.rfid.manager
 import android.content.Context
 import android.util.Log
 import com.smartx.rfid.core.ConnectionRequest
+import com.smartx.rfid.core.ConnectionSchema
 import com.smartx.rfid.core.IRfidReader
+import com.smartx.rfid.core.ReaderCommands
 import com.smartx.rfid.core.ReaderConfig
 import com.smartx.rfid.core.ReaderConnectionState
+import com.smartx.rfid.core.connectionSchemas
 import com.smartx.rfid.tags.TagCollector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -70,9 +73,40 @@ class ReaderManager(
     // -------------------------------------------------------------------------
 
     /**
-     * Conecta ao [reader] tentando até [maxAttempts] vezes. Ao conectar: lê e reaplica a
-     * configuração do leitor, publica-o como [activeReader] e passa a coletar suas tags.
-     * Cancelar a coroutine cancela a conexão.
+     * Conecta ao leitor de id [readerId]; veja [connect]. Devolve false (e preenche `lastError`)
+     * se o id não existir. Ideal para apps dinâmicos que guardam apenas o id e o [ConnectionRequest].
+     */
+    suspend fun connect(
+        readerId: String,
+        request: ConnectionRequest = ConnectionRequest(),
+        maxAttempts: Int = 3,
+        retryDelayMs: Long = 1000L
+    ): Boolean {
+        val reader = findById(readerId)
+        if (reader == null) {
+            _state.update { it.copy(lastError = "Leitor desconhecido: $readerId") }
+            return false
+        }
+        return connect(reader, request, maxAttempts, retryDelayMs)
+    }
+
+    /**
+     * Descrição das formas de conexão e dos parâmetros aceitos pelo [reader] (ou pelo leitor de id
+     * [readerId]), para montar a tela de conexão sem conhecer o modelo.
+     */
+    fun connectionSchemas(reader: IRfidReader): List<ConnectionSchema> = reader.connectionSchemas()
+
+    fun connectionSchemas(readerId: String): List<ConnectionSchema> =
+        findById(readerId)?.connectionSchemas().orEmpty()
+
+    /** Canal de comandos do leitor conectado (catálogo + execução), se ele oferecer. */
+    val commands: ReaderCommands? get() = activeReader?.commands
+
+    /**
+     * Conecta ao [reader] tentando até [maxAttempts] vezes (ou `request.maxAttempts`). O [request]
+     * traz opção, endereço e parâmetros específicos do leitor; ele é validado antes de conectar.
+     * Ao conectar: aplica `request.initialConfig` (ou lê e reaplica a configuração do leitor),
+     * publica-o como [activeReader] e passa a coletar suas tags. Cancelar a coroutine cancela a conexão.
      *
      * @return true se conectou
      */
@@ -83,7 +117,20 @@ class ReaderManager(
         retryDelayMs: Long = 1000L
     ): Boolean {
         if (_state.value.isConnecting) return false
+
+        val problems = reader.validateConnection(request)
+        if (problems.isNotEmpty()) {
+            logStartMs = System.currentTimeMillis()
+            _connectionLog.value = emptyList()
+            problems.forEach { log("✗ $it") }
+            _state.update { it.copy(lastError = problems.joinToString("; ")) }
+            return false
+        }
+
         if (activeReader != null && activeReader !== reader) disconnect()
+
+        val attempts = (request.maxAttempts ?: maxAttempts).coerceAtLeast(1)
+        val retryDelay = request.retryDelayMs ?: retryDelayMs
 
         logStartMs = System.currentTimeMillis()
         _connectionLog.value = emptyList()
@@ -95,8 +142,8 @@ class ReaderManager(
 
         var ok = false
         try {
-            for (attempt in 1..maxAttempts) {
-                log("Tentativa $attempt de $maxAttempts...")
+            for (attempt in 1..attempts) {
+                log("Tentativa $attempt de $attempts...")
                 ok = try {
                     reader.connect(appContext)
                 } catch (e: CancellationException) {
@@ -106,9 +153,9 @@ class ReaderManager(
                     false
                 }
                 if (ok) break
-                if (attempt < maxAttempts) {
-                    log("Tentativa $attempt falhou — nova tentativa em ${retryDelayMs}ms...")
-                    delay(retryDelayMs)
+                if (attempt < attempts) {
+                    log("Tentativa $attempt falhou — nova tentativa em ${retryDelay}ms...")
+                    delay(retryDelay)
                 }
             }
 
@@ -121,9 +168,17 @@ class ReaderManager(
                     )
                 }
                 observe(reader)
-                log("Lendo configuração do leitor...")
-                val config = reader.readConfig()
-                reader.applyConfig(config)
+                val initial = request.initialConfig
+                val config = if (initial != null) {
+                    log("Aplicando configuração inicial...")
+                    initial
+                } else {
+                    log("Lendo configuração do leitor...")
+                    reader.readConfig()
+                }
+                if (!reader.applyConfig(config) && initial != null) {
+                    log("AVISO: o leitor não aceitou toda a configuração inicial")
+                }
                 _state.update { it.copy(config = config) }
                 log("✓ Pronto! (%.1fs)".format(elapsedSeconds()))
             } else {

@@ -42,24 +42,41 @@ val leitor: IRfidReader? = manager.findById("SIMULATOR")
 
 O `ReaderManager` deve ser compartilhado pelo app enquanto as telas ou serviços precisarem da mesma conexão. Seus membros mais usados:
 
-| Membro                                                | Tipo                            | Descrição                                                           |
-| ----------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------- |
-| `readers`                                             | `List<IRfidReader>`             | Instâncias disponíveis                                              |
-| `state`                                               | `StateFlow<ReaderManagerState>` | Conexão, inventário, configuração e erro                            |
-| `activeReader`                                        | `IRfidReader?`                  | Leitor atualmente conectado                                         |
-| `connectionLog`                                       | `StateFlow<List<String>>`       | Log da tentativa de conexão                                         |
-| `tags`                                                | `TagCollector`                  | Coletor de tags do leitor ativo                                     |
-| `findById(id)`                                        | função                          | Procura leitor pelo ID                                              |
-| `connect(reader, request, maxAttempts, retryDelayMs)` | suspend                         | Conecta, observa os estados e começa a coletar tags                 |
-| `disconnect()`                                        | suspend                         | Para inventário, desconecta e limpa tags                            |
-| `startInventory()` / `stopInventory()`                | funções                         | Inicia ou para inventário                                           |
-| `toggleInventory()`                                   | função                          | Alterna inventário; retorna se ficou ligado                         |
-| `onTriggerPressed()` / `onTriggerReleased()`          | funções                         | Encaminha eventos do gatilho                                        |
-| `readConfig()` / `applyConfig(config)`                | suspend                         | Lê ou aplica configuração                                           |
-| `clearTags()`                                         | função                          | Limpa as tags consolidadas                                          |
-| `release()`                                           | suspend                         | Desconecta e cancela o escopo do gerenciador; não reutilizar depois |
+| Membro                                                | Tipo                            | Descrição                                                                           |
+| ----------------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------- |
+| `readers`                                             | `List<IRfidReader>`             | Instâncias disponíveis                                                              |
+| `state`                                               | `StateFlow<ReaderManagerState>` | Conexão, inventário, configuração e erro                                            |
+| `activeReader`                                        | `IRfidReader?`                  | Leitor atualmente conectado                                                         |
+| `connectionLog`                                       | `StateFlow<List<String>>`       | Log da tentativa de conexão                                                         |
+| `tags`                                                | `TagCollector`                  | Coletor de tags do leitor ativo                                                     |
+| `findById(id)`                                        | função                          | Procura leitor pelo ID                                                              |
+| `connect(reader, request, maxAttempts, retryDelayMs)` | suspend                         | Conecta (valida o pedido, aplica `initialConfig`), observa os estados e coleta tags |
+| `connect(readerId, request, ...)`                     | suspend                         | Igual, pelo ID do leitor (false se o ID não existir)                                |
+| `connectionSchemas(reader/readerId)`                  | `List<ConnectionSchema>`        | Opções de conexão e parâmetros aceitos, para montar a tela dinamicamente            |
+| `commands`                                            | `ReaderCommands?`               | Catálogo/execução de comandos do leitor ativo (X714)                                |
+| `disconnect()`                                        | suspend                         | Para inventário, desconecta e limpa tags                                            |
+| `startInventory()` / `stopInventory()`                | funções                         | Inicia ou para inventário                                                           |
+| `toggleInventory()`                                   | função                          | Alterna inventário; retorna se ficou ligado                                         |
+| `onTriggerPressed()` / `onTriggerReleased()`          | funções                         | Encaminha eventos do gatilho                                                        |
+| `readConfig()` / `applyConfig(config)`                | suspend                         | Lê ou aplica configuração                                                           |
+| `clearTags()`                                         | função                          | Limpa as tags consolidadas                                                          |
+| `release()`                                           | suspend                         | Desconecta e cancela o escopo do gerenciador; não reutilizar depois                 |
 
-O padrão de `connect()` é até 3 tentativas com 1 segundo entre tentativas. É possível ajustar esses argumentos. A conexão deve ser chamada em coroutine.
+O padrão de `connect()` é até 3 tentativas com 1 segundo entre tentativas (ou `request.maxAttempts`/`request.retryDelayMs`). A conexão deve ser chamada em coroutine.
+
+### Conexão com parâmetros
+
+| Tipo                                                                                   | Descrição                                                                                                                                                                                     |
+| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ConnectionRequest(option, address, params, initialConfig, maxAttempts, retryDelayMs)` | Tudo que o app informa para conectar; `withParam`, `withParams`, `toMap()`, `fromMap(...)`, `of(...)`                                                                                         |
+| `ConnectionSchema(readerId, option, params)`                                           | Descrição de uma forma de conexão; `defaultRequest(address)`, `groups()`                                                                                                                      |
+| `ReaderParam`                                                                          | Parâmetro descrito: `key`, `label`, `type` (`BOOLEAN`, `INT`, `TEXT`, `PASSWORD`, `CHOICE`), `defaultValue`, `options`, `min`/`max`/`unit`, `pattern`, `group`, `advanced`, `validate(valor)` |
+| `ParamValues`                                                                          | Valores (texto) com leitura tipada, `withDefaults`, `validate`, `toMap`                                                                                                                       |
+| `IRfidReader.connectionParams(option)`                                                 | Parâmetros aceitos pelo leitor para a opção                                                                                                                                                   |
+| `IRfidReader.validateConnection(request)`                                              | Mensagens de erro (vazio = ok); o `ReaderManager` chama antes de conectar                                                                                                                     |
+| `IRfidReader.commands`                                                                 | `ReaderCommands?`: `catalog`, `execute(id, args)`, `sendRaw`, `lines`                                                                                                                         |
+
+Chaves não informadas usam o `defaultValue` do leitor; `defaultValue = null` significa "não enviar/alterar nada".
 
 ### ReaderManagerState
 

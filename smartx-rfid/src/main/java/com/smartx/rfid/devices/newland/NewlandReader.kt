@@ -136,9 +136,16 @@ class NewlandReader : IRfidReader {
 
     override var logSink: ((String) -> Unit)? = null
 
+    @Volatile private var connectTimeoutMs = CONNECT_TIMEOUT_MS
+
+    override fun connectionParams(option: ConnectionOption?): List<ReaderParam> =
+        listOf(ReaderParam.connectTimeout(CONNECT_TIMEOUT_MS))
+
     override fun prepareConnection(request: ConnectionRequest) {
         useBluetooth = request.option?.id == ConnectionOption.BLUETOOTH.id
         targetMacAddress = if (useBluetooth) request.address else null
+        connectTimeoutMs = resolveConnectionParams(request)
+            .getLong(ReaderParam.KEY_CONNECT_TIMEOUT_MS, CONNECT_TIMEOUT_MS)
     }
 
     private val _connectionState = MutableStateFlow(ReaderConnectionState.DISCONNECTED)
@@ -314,7 +321,7 @@ class NewlandReader : IRfidReader {
                     log("asyncConnect falhou: $er")
                     return@withContext fail()
                 }
-                val ok = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { waiter.await() } ?: false
+                val ok = withTimeoutOrNull(connectTimeoutMs) { waiter.await() } ?: false
                 connectWaiter = null
                 if (!ok && !mgr.isConnected) {
                     log("Falha/timeout ao conectar")

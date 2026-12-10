@@ -59,8 +59,30 @@ interface IRfidReader {
     val tagFlow: Flow<RfidTag>
 
     /**
-     * Aplica a escolha de conexão (opção + dispositivo) antes de [connect].
-     * A implementação padrão repassa o endereço aos leitores BLE.
+     * Parâmetros aceitos ao conectar pela [option] (null = opção padrão). O app lê esta lista para
+     * montar a tela de conexão e devolve os valores em [ConnectionRequest.params]; chaves não
+     * informadas usam o `defaultValue`. Padrão: nenhum parâmetro específico.
+     */
+    fun connectionParams(option: ConnectionOption? = null): List<ReaderParam> = emptyList()
+
+    /** Parâmetros do [request] com os padrões do leitor aplicados. Use dentro de [prepareConnection]. */
+    fun resolveConnectionParams(request: ConnectionRequest): ParamValues =
+        request.params.withDefaults(connectionParams(request.option ?: connectionOptions.firstOrNull()))
+
+    /**
+     * Valida o [request] antes de conectar; devolve as mensagens de erro (vazio = ok).
+     * Padrão: valida os parâmetros contra [connectionParams].
+     */
+    fun validateConnection(request: ConnectionRequest): List<String> =
+        request.params.validate(connectionParams(request.option ?: connectionOptions.firstOrNull()))
+
+    /** Canal de comandos do leitor (catálogo + execução); `null` se o leitor não expõe comandos. */
+    val commands: ReaderCommands? get() = null
+
+    /**
+     * Aplica a escolha de conexão (opção, dispositivo e parâmetros) antes de [connect].
+     * A implementação padrão repassa o endereço aos leitores BLE; leitores com parâmetros
+     * próprios sobrescrevem e leem [resolveConnectionParams].
      */
     fun prepareConnection(request: ConnectionRequest) {
         if (isBle) targetMacAddress = request.address

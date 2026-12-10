@@ -35,6 +35,16 @@ class IH25Reader : IRfidReader {
     override val displayName: String = "Honeywell IH25"
     override val isBle: Boolean = true
 
+    @Volatile private var connectTimeoutMs = 20_000L
+
+    override fun connectionParams(option: ConnectionOption?): List<ReaderParam> =
+        listOf(ReaderParam.connectTimeout(20_000L))
+
+    override fun prepareConnection(request: ConnectionRequest) {
+        targetMacAddress = request.address
+        connectTimeoutMs = resolveConnectionParams(request).getLong(ReaderParam.KEY_CONNECT_TIMEOUT_MS, 20_000L)
+    }
+
     private val TAG = "IH25Reader"
 
     /** Endereço MAC BLE do dispositivo selecionado pelo usuário */
@@ -145,7 +155,7 @@ class IH25Reader : IRfidReader {
             }
 
             // Aguarda onReaderCreated (timeout 20s para pareamento BLE + criação do reader)
-            val ready = withTimeoutOrNull(20_000L) { deferred.await() } ?: false
+            val ready = withTimeoutOrNull(connectTimeoutMs) { deferred.await() } ?: false
             if (!ready) {
                 Log.e(TAG, "IH25 timeout aguardando reader")
                 _connectionState.value = ReaderConnectionState.ERROR

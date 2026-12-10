@@ -33,6 +33,9 @@ class P80Reader : IRfidReader {
         /** Identificadores de função do keyboard emulator (ScannerUtility). */
         private const val FUNCTION_2D = 2
         private const val FUNCTION_UHF = 3
+
+        /** Parâmetro de conexão: neutralizar as teclas de scan do sistema para o gatilho chegar ao app. */
+        const val PARAM_RELEASE_SCAN_KEYS = "release_scan_keys"
     }
 
     override val readerId: String = "P80"
@@ -43,6 +46,20 @@ class P80Reader : IRfidReader {
     )
 
     private val TAG = "P80Reader"
+
+    @Volatile private var releaseScanKeysOnConnect = true
+
+    override fun connectionParams(option: ConnectionOption?): List<ReaderParam> = listOf(
+        ReaderParam(
+            key = PARAM_RELEASE_SCAN_KEYS, label = "Liberar teclas de scan", type = ParamType.BOOLEAN,
+            defaultValue = "true", group = "connection", advanced = true,
+            description = "Neutraliza o keyboard emulator do sistema para o gatilho chegar ao app como KeyEvent."
+        )
+    )
+
+    override fun prepareConnection(request: ConnectionRequest) {
+        releaseScanKeysOnConnect = resolveConnectionParams(request).getBoolean(PARAM_RELEASE_SCAN_KEYS, true)
+    }
 
     private val _connectionState = MutableStateFlow(ReaderConnectionState.DISCONNECTED)
     override val connectionState: StateFlow<ReaderConnectionState> = _connectionState.asStateFlow()
@@ -59,7 +76,7 @@ class P80Reader : IRfidReader {
         return@withContext try {
             // O keyboard emulator do sistema consome as teclas de scan (barcode/UHF) antes
             // da Activity. Neutraliza-as para que o gatilho chegue como KeyEvent ao app.
-            releaseScanKeys(context)
+            if (releaseScanKeysOnConnect) releaseScanKeys(context)
 
             val instance = RFIDWithUHFUART.getInstance()
             val ok = instance.init(context)

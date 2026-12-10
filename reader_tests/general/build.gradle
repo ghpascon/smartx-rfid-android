@@ -17,7 +17,7 @@ android {
 
     defaultConfig {
         applicationId 'com.smartx.rfid.readertests.general'
-        minSdk 29 // o AAR da Zebra exige 29+
+        minSdk cfg.library.minSdk // a Zebra (29+) é liberada por tools:overrideLibrary no manifesto
         targetSdk cfg.library.compileSdk
         versionCode 1
         versionName '1.0'

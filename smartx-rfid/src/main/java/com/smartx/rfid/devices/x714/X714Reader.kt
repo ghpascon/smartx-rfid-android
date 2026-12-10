@@ -1,629 +1,301 @@
 package com.smartx.rfid.devices.x714
 
-import android.annotation.SuppressLint
-import android.bluetooth.*
 import android.content.Context
-import android.os.Build
 import android.util.Log
 import com.smartx.rfid.core.*
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
-import java.util.UUID
-import java.util.concurrent.LinkedBlockingQueue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Adaptador para o leitor próprio X714 via BLE (Nordic UART Service — NUS).
+ * Adaptador do leitor próprio X714, por dois meios físicos com o mesmo protocolo de texto
+ * (veja `commands.md`):
+ *  - [ConnectionOption.BLUETOOTH]: BLE, Nordic UART Service;
+ *  - [ConnectionOption.SERIAL]: UART integrada do coletor (`/dev/tty*`).
  *
- * Protocolo:
- *  - Serviço NUS:  6E400001-B5A3-F393-E0A9-E50E24DCCA9E
- *  - RX (write):   6E400002-B5A3-F393-E0A9-E50E24DCCA9E  ← app envia comandos
- *  - TX (notify):  6E400003-B5A3-F393-E0A9-E50E24DCCA9E  ← leitor notifica eventos
+ * Conexão: abre o enlace → envia os comandos de setup (derivados de
+ * [X714ConnectionParams], com `#setup_reader` por último) → conectado ao receber `#setup_done`.
+ * Os parâmetros de conexão (`ConnectionRequest.params`) controlam transporte, tempos e
+ * a configuração enviada ao leitor; veja [connectionParams].
  *
- * Setup: envia os comandos de configuração um a um ao conectar (gpi_start sempre off).
- *        Só considera conectado ao receber "#setup_done".
+ * Leitura:
+ *  - Software: `#read:on` / `#read:off` (o estado só muda quando o leitor confirma);
+ *  - Gatilho GPI: `#in_1:on/off` (quando `gpi_start` está desligado) → mesma ação.
  *
- * Inicio/parada de leitura:
- *  - Comando software: envia "#read:on" / "#read:off"
- *  - Gatilho físico GPI: recebe "#in_1:on" / "#in_1:off" → mesma ação
- *  - Resposta do leitor: "#read:on" / "#read:off" (quando iniciado por software)
- *  Ambos os modos funcionam simultaneamente.
- *
- * Tags: "#t+@epc|tid|ant|rssi|protect"
- * Configs:
- *  - Ler potência:  envia "#get_power"   → recebe "#power:x"
- *  - Ler session:   envia "#get_session" → recebe "#session:x"
- *  - Setar potência: envia "#read_power:x" → recebe "#power:x"
- *  - Setar session:  envia "#session:x"    → recebe "#session:x"
+ * Tags: `#t+@epc|tid|ant|rssi|protect`. Demais comandos: [commands] (catálogo completo).
  */
-@SuppressLint("MissingPermission")
 class X714Reader : IRfidReader {
 
     override val readerId: String = "X714"
     override val displayName: String = "X714"
     override val isBle: Boolean = true
 
-    private val TAG = "X714Reader"
+    private val tag = "X714Reader"
 
-    // ── NUS UUIDs ─────────────────────────────────────────────────────────────
-    private val SERVICE_UUID = UUID.fromString("6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
-    private val CHAR_RX_UUID = UUID.fromString("6E400002-B5A3-F393-E0A9-E50E24DCCA9E") // write
-    private val CHAR_TX_UUID = UUID.fromString("6E400003-B5A3-F393-E0A9-E50E24DCCA9E") // notify
-    private val CCCD_UUID    = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB")
+    override val connectionOptions: List<ConnectionOption> = X714ConnectionParams.connectionOptions
 
-    // ── Sequência de setup ────────────────────────────────────────────────────
-    // gpi_start sempre off — a lógica GPI é tratada pelo app via #in_1:on/off
-    private val SETUP_COMMANDS = listOf(
-        "#simple_send:off",
-        "#protected_inventory:off",
-        "#start_reading:off",
-        "#gpi_start:off",
-        "#always_send:on",
-        "#keyboard:off",
-        "#buzzer:on",
-        "#decode_gtin:off",
-        "#hotspot:on",
-        "#prefix:",
-        "#setup_reader"
-    )
-
-    // ── Estado ────────────────────────────────────────────────────────────────
-    /** Endereço MAC BLE selecionado antes de connect() */
+    /** Endereço MAC BLE selecionado antes de connect(). Ignorado na conexão serial. */
     override var targetMacAddress: String? = null
+
+    override var logSink: ((String) -> Unit)? = null
 
     private val _connectionState = MutableStateFlow(ReaderConnectionState.DISCONNECTED)
     override val connectionState: StateFlow<ReaderConnectionState> = _connectionState.asStateFlow()
 
-    private val _tagChannel = MutableSharedFlow<RfidTag>(extraBufferCapacity = 128)
-    override val tagFlow: Flow<RfidTag> = _tagChannel.asSharedFlow()
+    private val _tags = MutableSharedFlow<RfidTag>(extraBufferCapacity = 128)
+    override val tagFlow: Flow<RfidTag> = _tags.asSharedFlow()
 
-    private var gatt: BluetoothGatt? = null
-    private var rxChar: BluetoothGattCharacteristic? = null // char de escrita
-
-    // StateFlow: permite que o ViewModel observe mudanças de estado acionadas via GPI (BLE)
     private val _inventoryState = MutableStateFlow(false)
     override val inventoryStateFlow: StateFlow<Boolean> = _inventoryState.asStateFlow()
+
+    private val commandChannel = X714CommandChannel(
+        send = { sendCommand(it) },
+        isConnected = { _connectionState.value == ReaderConnectionState.CONNECTED }
+    )
+
+    /** Comandos do X714 (catálogo, execução e envio cru), idênticos em BLE e serial. */
+    override val commands: ReaderCommands get() = commandChannel
+
+    // Padrão sem prepareConnection(): BLE com os valores padrão (mesmo setup de sempre).
+    @Volatile private var settings: X714Settings = X714Settings.from(
+        ConnectionOption.BLUETOOTH,
+        ParamValues.EMPTY.withDefaults(X714ConnectionParams.schema(ConnectionOption.BLUETOOTH))
+    )
+
+    @Volatile private var transport: X714Transport? = null
+    private val assembler = X714LineAssembler()
 
     @Volatile private var setupDeferred: CompletableDeferred<Boolean>? = null
     @Volatile private var powerDeferred: CompletableDeferred<Int>? = null
     @Volatile private var sessionDeferred: CompletableDeferred<Int>? = null
 
-    private var cachedPower: Int = 20
-    private var cachedSession: Int = 1
+    private var cachedPower = 20
+    private var cachedSession = 1
     @Volatile private var inventoryMode = ReaderConfig.InventoryMode.EPC_TID
-    /** Buffer para montar linhas de fragmentos BLE */
-    private val lineBuffer = StringBuilder()
-
-    // ── Fila de escrita BLE ───────────────────────────────────────────────────
-    // BLE GATT não suporta escritas concorrentes — cada write deve aguardar
-    // onCharacteristicWrite antes de enviar o próximo.
-    private val writeQueue = LinkedBlockingQueue<ByteArray>()
-    @Volatile private var writeInProgress = false
-    private val writeLock = Any()
-
-    /** Guarda o último chunk enviado para permitir 1 retry em caso de falha GATT. */
-    @Volatile private var lastSentChunk: ByteArray? = null
-    @Volatile private var writeSentAtMs: Long = 0L
-    private val WRITE_TIMEOUT_MS = 3_000L // watchdog: se write não responder em 3s, desbloqueia
-
-    // Watchdog ativo: verifica periodicamente se um write ficou preso.
-    // Necessário porque o watchdog passivo no enqueueWrite só dispara se um novo write chegar.
-    // Se a fila trava e nenhum comando novo é enviado, sem isso a fila congela para sempre.
-    //
-    // IMPORTANTE: o watchdog usa um scope próprio da classe, NÃO o scope do withContext em connect().
-    // withContext (structured concurrency) aguarda TODOS os filhos antes de retornar — se o watchdog
-    // fosse filho do withContext, connect() jamais retornaria (watchdog roda while(isActive) eterno).
-    private val readerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private var watchdogJob: Job? = null
-
-    private fun startWriteWatchdog() {
-        watchdogJob?.cancel()
-        watchdogJob = readerScope.launch {
-            while (isActive) {
-                delay(WRITE_TIMEOUT_MS)
-                if (writeInProgress && System.currentTimeMillis() - writeSentAtMs > WRITE_TIMEOUT_MS) {
-                    Log.w(TAG, "Watchdog ativo: write preso por >${WRITE_TIMEOUT_MS}ms — desbloqueando fila")
-                    synchronized(writeLock) {
-                        writeInProgress = false
-                        lastSentChunk = null
-                    }
-                    drainWriteQueue()
-                }
-            }
-        }
-    }
-
-    private fun stopWriteWatchdog() {
-        watchdogJob?.cancel()
-        watchdogJob = null
-    }
-
-    /**
-     * Payload máximo por pacote BLE (atualizado após negociação MTU via onMtuChanged).
-     * Padrão BLE: 23 bytes ATT − 3 bytes overhead = 20 bytes de dados.
-     * IMPORTANTE: comandos como "#protected_inventory:off\n" têm 26 bytes — excedem o padrão!
-     * Por isso iniciamos em 20 e atualizamos após requestMtu.
-     */
-    @Volatile private var mtuPayload: Int = 20
-
-    /**
-     * Callback opcional para exibir progresso de conexão na UI.
-     * Atribuído pelo MainViewModel antes de chamar connect().
-     */
-    override var logSink: ((String) -> Unit)? = null
 
     private fun log(msg: String) {
-        Log.d(TAG, msg)
+        Log.d(tag, msg)
         logSink?.invoke(msg)
     }
 
-    // ── GATT Callback ─────────────────────────────────────────────────────────
+    // ── Parâmetros de conexão ─────────────────────────────────────────────────
 
-    private val gattCallback = object : BluetoothGattCallback() {
+    override fun connectionParams(option: ConnectionOption?): List<ReaderParam> =
+        X714ConnectionParams.schema(option ?: ConnectionOption.BLUETOOTH, listSerialPorts())
 
-        override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-            Log.i(TAG, "onConnectionStateChange status=$status newState=$newState")
-            when (newState) {
-                BluetoothProfile.STATE_CONNECTED -> {
-                    log("GATT conectado — descobrindo serviços BLE...")
-                    val ok = g.discoverServices()
-                    Log.d(TAG, "discoverServices() = $ok")
-                    if (!ok) log("ERRO: discoverServices() retornou false")
-                }
-                BluetoothProfile.STATE_DISCONNECTED -> {
-                    log("GATT desconectado (status=$status)")
-                    _inventoryState.value = false
-                    _connectionState.value = ReaderConnectionState.DISCONNECTED
-                    setupDeferred?.complete(false)
-                    setupDeferred = null
-                    writeQueue.clear()
-                    lastSentChunk = null
-                    writeInProgress = false
-                    // status=133 (GATT_ERROR) = conexão perdida abruptamente.
-                    // Chamar close() aqui é necessário para liberar o handle BLE;
-                    // sem isso a próxima connectGatt() pode falhar.
-                    gatt?.close()
-                    gatt = null
-                    rxChar = null
-                }
+    override fun validateConnection(request: ConnectionRequest): List<String> {
+        val option = request.option ?: ConnectionOption.BLUETOOTH
+        val errors = ArrayList(super.validateConnection(request))
+        if (option.id == ConnectionOption.SERIAL.id) {
+            val port = request.params.getString(X714ConnectionParams.SERIAL_PORT)?.trim()
+            if (port != null && !X714SerialTransport.isValidPortPath(port)) {
+                errors += "Porta serial: use um caminho /dev/<nome>"
             }
+        } else if (request.address.isNullOrBlank()) {
+            errors += "Endereço Bluetooth do X714 não informado"
         }
-
-        override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            Log.i(TAG, "onServicesDiscovered status=$status")
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                Log.e(TAG, "Descoberta de serviços falhou: $status")
-                _connectionState.value = ReaderConnectionState.ERROR
-                setupDeferred?.complete(false)
-                return
-            }
-
-            log("${g.services.size} serviço(s) descoberto(s) — procurando NUS...")
-            g.services.forEach { svc ->
-                Log.d(TAG, "Serviço: ${svc.uuid}")
-                svc.characteristics.forEach { c -> Log.d(TAG, "  Char: ${c.uuid} props=${c.properties}") }
-            }
-
-            val service = g.getService(SERVICE_UUID)
-            if (service == null) {
-                log("ERRO: Serviço NUS não encontrado. O dispositivo é um X714?")
-                _connectionState.value = ReaderConnectionState.ERROR
-                setupDeferred?.complete(false)
-                return
-            }
-
-            val txChar = service.getCharacteristic(CHAR_TX_UUID)
-            val rxCharLocal = service.getCharacteristic(CHAR_RX_UUID)
-
-            if (txChar == null || rxCharLocal == null) {
-                log("ERRO: Características NUS ausentes. TX=$txChar RX=$rxCharLocal")
-                _connectionState.value = ReaderConnectionState.ERROR
-                setupDeferred?.complete(false)
-                return
-            }
-
-            rxChar = rxCharLocal
-            log("NUS encontrado — ativando notificações...")
-
-            // Habilita entrega local de notificações no stack Android.
-            // BUG COMUM: se retornar false, onCharacteristicChanged NUNCA dispara —
-            // o leitor responde mas o app fica surdo.
-            val notifOk = g.setCharacteristicNotification(txChar, true)
-            if (!notifOk) {
-                log("ERRO: setCharacteristicNotification falhou — respostas do leitor não serão recebidas!")
-                _connectionState.value = ReaderConnectionState.ERROR
-                setupDeferred?.complete(false)
-                return
-            }
-
-            // Escreve CCCD no periférico para habilitá-lo a enviar notificações
-            val descriptor = txChar.getDescriptor(CCCD_UUID)
-            if (descriptor != null) {
-                val queued = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    g.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothGatt.GATT_SUCCESS
-                } else {
-                    @Suppress("DEPRECATION")
-                    descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    @Suppress("DEPRECATION")
-                    g.writeDescriptor(descriptor)
-                }
-                if (queued) {
-                    log("CCCD enviado — aguardando confirmação...")
-                } else {
-                    log("AVISO: writeDescriptor falhou — tentando setup diretamente")
-                    sendSetupCommands()
-                }
-            } else {
-                log("AVISO: CCCD não encontrado — enviando setup sem descriptor")
-                sendSetupCommands()
-            }
-        }
-
-        override fun onDescriptorWrite(
-            g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int
-        ) {
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                log("AVISO: CCCD write falhou (status=$status) — notificações podem não funcionar")
-                // Tenta prosseguir mesmo assim
-            } else {
-                log("Notificações confirmadas — negociando MTU...")
-            }
-            // Solicita MTU 512 para suportar comandos > 20 bytes sem fragmentação extra.
-            // onMtuChanged() chamará sendSetupCommands(); se requestMtu() falhar, chama direto.
-            if (!g.requestMtu(512)) {
-                log("MTU: não suportado — usando ${mtuPayload}B (padrão BLE)")
-                sendSetupCommands()
-            }
-        }
-
-        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                mtuPayload = maxOf(20, mtu - 3) // 3 bytes = overhead ATT
-                log("MTU negociado: $mtu bytes → payload=${mtuPayload}B por pacote")
-            } else {
-                log("MTU não negociado (status=$status) — usando ${mtuPayload}B por pacote")
-            }
-            sendSetupCommands()
-        }
-
-        /**
-         * Chamado após cada write de characteristic completar.
-         * Avança a fila para o próximo chunk/comando.
-         */
-        override fun onCharacteristicWrite(
-            g: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic,
-            status: Int
-        ) {
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                val chunk = lastSentChunk
-                if (chunk != null) {
-                    // Reinsere o chunk com prioridade máxima para 1 retry
-                    Log.w(TAG, "onCharacteristicWrite falhou (0x${status.toString(16)}) — retentando chunk")
-                    lastSentChunk = null
-                    synchronized(writeLock) {
-                        writeInProgress = false
-                        // Adiciona na frente da fila via substituição temporária
-                        val pending = ArrayList<ByteArray>(writeQueue.size + 1)
-                        pending.add(chunk)
-                        writeQueue.drainTo(pending)
-                        writeQueue.clear()
-                        pending.forEach { writeQueue.offer(it) }
-                    }
-                } else {
-                    Log.w(TAG, "onCharacteristicWrite falhou (0x${status.toString(16)}) — chunk descartado (sem retry)")
-                    synchronized(writeLock) { writeInProgress = false }
-                }
-            } else {
-                lastSentChunk = null
-                synchronized(writeLock) { writeInProgress = false }
-            }
-            drainWriteQueue()
-        }
-
-        // API < 33
-        @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
-        override fun onCharacteristicChanged(
-            g: BluetoothGatt, characteristic: BluetoothGattCharacteristic
-        ) {
-            processIncoming(String(characteristic.value ?: return, Charsets.UTF_8))
-        }
-
-        // API 33+
-        override fun onCharacteristicChanged(
-            g: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic,
-            value: ByteArray
-        ) {
-            processIncoming(String(value, Charsets.UTF_8))
-        }
+        return errors
     }
 
-    // ── Setup ─────────────────────────────────────────────────────────────────
-
-    private fun sendSetupCommands() {
-        log("Enviando ${SETUP_COMMANDS.size} comandos de setup (MTU payload=${mtuPayload}B)...")
-        SETUP_COMMANDS.forEach { cmd -> sendCommand(cmd) }
-        log("Setup enfileirado — aguardando #setup_done...")
+    override fun prepareConnection(request: ConnectionRequest) {
+        val option = request.option ?: ConnectionOption.BLUETOOTH
+        targetMacAddress = if (option.id == ConnectionOption.SERIAL.id) null else request.address
+        settings = X714Settings.from(option, resolveConnectionParams(request))
     }
 
-    // ── Processamento de mensagens recebidas ──────────────────────────────────
+    // ── Recepção ──────────────────────────────────────────────────────────────
 
     private fun processIncoming(text: String) {
-        // Sincronizado: lineBuffer é acessado nesta thread (BLE callback) e em connect() (IO)
-        val completeLines: List<String>
-        synchronized(lineBuffer) {
-            lineBuffer.append(text)
-            val raw = lineBuffer.toString()
-
-            // Normaliza o stream:
-            // 1. Remove \r (dispositivos que usam \r\n)
-            // 2. Insere \n antes de cada # que não esteja no início (ex: "#ok#setup_done" →
-            //    "#ok\n#setup_done"). Isso suporta protocolos que concatenam respostas sem \n.
-            val content = raw
-                .replace("\r", "")
-                .replace(Regex("(?<=\\S)(?=#)"), "\n")
-
-            val lines = content.split('\n')
-
-            // Só mantém no buffer fragmentos que NÃO começam com '#'.
-            // Fragmentos começando com '#' são comandos completos do protocolo X714
-            // mesmo sem '\n' final — o dispositivo nem sempre termina cada pacote BLE com '\n'.
-            // Bufferizar esses fragmentos faz com que comandos como #setup_done, #in_1:on,
-            // #read:on/off fiquem presos até o próximo pacote BLE chegar.
-            val lastFragment = if (!content.endsWith('\n')) lines.last() else ""
-            lineBuffer.clear()
-            if (lastFragment.isNotEmpty() && !lastFragment.startsWith('#')) {
-                lineBuffer.append(lastFragment)
-            }
-
-            completeLines = when {
-                content.endsWith('\n')        -> lines               // todos completos por '\n'
-                lastFragment.startsWith('#')  -> lines               // último é comando '#' completo
-                else                          -> lines.dropLast(1)   // último é fragmento parcial real
-            }
-        }
-
-        for (raw in completeLines) {
-            // Normaliza: lowercase + remove espaços (padrão do protocolo X714)
-            val line = raw.trim().lowercase().replace(" ", "")
-            if (line.isEmpty()) continue
-
-            // Mostra TUDO na tela de log — essencial para diagnóstico
-            log("← $line")
-            Log.d(TAG, "RX: $line")
-
-            when {
-                line == "#setup_done" -> {
-                    // complete() retorna true apenas se o deferred ainda estava pendente.
-                    // Se retornar false, o onConnectionStateChange(DISCONNECTED) já completou
-                    // o deferred com false antes deste pacote chegar — race condition BLE comum.
-                    // Nesse caso NÃO devemos setar CONNECTED nem logar sucesso falso.
-                    val accepted = setupDeferred?.complete(true) == true
-                    setupDeferred = null
-                    if (accepted) {
-                        log("✓ setup_done — leitor pronto!")
-                        _connectionState.value = ReaderConnectionState.CONNECTED
-                    } else {
-                        Log.w(TAG, "#setup_done recebido após conexão encerrada — ignorado")
-                    }
-                }
-
-                line.startsWith("#t+@") -> {
-                    parseTag(line)
-                }
-
-                // Confirmação do leitor: única fonte de verdade para o estado de leitura.
-                // Atualiza o StateFlow para que o ViewModel reflita na UI.
-                line == "#read:on"  -> _inventoryState.value = true
-                line == "#read:off" -> _inventoryState.value = false
-
-                // Gatilho físico GPI (botão físico do leitor):
-                // O leitor envia #in_1:on ao pressionar e #in_1:off ao soltar.
-                // Atualização otimista: estado muda imediatamente para a UI ser responsiva,
-                // pois o device pode não ecoar #read:on quando acionado por GPI.
-                // O comando é enviado para garantir que o leitor processe a ação.
-                line == "#in_1:on" -> {
-                    _inventoryState.value = true
-                    sendCommand("#read:on")
-                }
-                line == "#in_1:off" -> {
-                    _inventoryState.value = false
-                    sendCommand("#read:off")
-                }
-
-                // Respostas de potência e session
-                line.startsWith("#power:") -> {
-                    line.removePrefix("#power:").trim().toIntOrNull()?.let { v ->
-                        cachedPower = v
-                        powerDeferred?.complete(v)
-                        powerDeferred = null
-                    }
-                }
-                line.startsWith("#session:") -> {
-                    line.removePrefix("#session:").trim().toIntOrNull()?.let { v ->
-                        cachedSession = v
-                        sessionDeferred?.complete(v)
-                        sessionDeferred = null
-                    }
-                }
-
-                // Qualquer outra resposta: logada acima, ignorada pelo protocolo
-                else -> Log.v(TAG, "RX não tratado: $line")
-            }
-        }
+        for (raw in assembler.feed(text)) handleLine(raw)
     }
 
-    /** Parseia linha "#t+@epc|tid|ant|rssi|protect" e emite um RfidTag */
+    private fun handleLine(raw: String) {
+        val line = X714Protocol.normalize(raw)
+        if (line.isEmpty()) return
+        log("← $line")
+
+        when {
+            line == "#setup_done" -> {
+                // false = a conexão já foi encerrada antes deste pacote (race comum em BLE).
+                val accepted = setupDeferred?.complete(true) == true
+                setupDeferred = null
+                if (accepted) {
+                    log("✓ setup_done — leitor pronto!")
+                    _connectionState.value = ReaderConnectionState.CONNECTED
+                } else {
+                    Log.w(tag, "#setup_done recebido fora de uma conexão em andamento — ignorado")
+                }
+            }
+
+            line == "#pong" && !settings.waitSetupDone -> {
+                val accepted = setupDeferred?.complete(true) == true
+                setupDeferred = null
+                if (accepted) _connectionState.value = ReaderConnectionState.CONNECTED
+            }
+
+            X714Protocol.isTag(line) -> parseTag(line)
+
+            // Confirmação do leitor: fonte da verdade do estado de leitura.
+            line == "#read:on" -> _inventoryState.value = true
+            line == "#read:off" -> _inventoryState.value = false
+
+            // Gatilho GPI: atualização otimista (o leitor pode não ecoar #read:on) e comando explícito.
+            line == "#in_1:on" -> {
+                _inventoryState.value = true
+                sendCommand("#read:on")
+            }
+            line == "#in_1:off" -> {
+                _inventoryState.value = false
+                sendCommand("#read:off")
+            }
+
+            line.startsWith("#ant_power:") || line.startsWith("#power:") || line.startsWith("#read_power:") -> {
+                line.substringAfter(':').trim().toIntOrNull()?.let { v ->
+                    cachedPower = v
+                    powerDeferred?.complete(v)
+                    powerDeferred = null
+                }
+            }
+
+            line.startsWith("#session:") -> {
+                line.substringAfter(':').trim().toIntOrNull()?.let { v ->
+                    cachedSession = v
+                    sessionDeferred?.complete(v)
+                    sessionDeferred = null
+                }
+            }
+
+            else -> {
+                if (line.startsWith("#invalid_cmd") || line.startsWith("#error")) {
+                    log("AVISO: o leitor recusou um comando: ${raw.trim()}")
+                }
+            }
+        }
+
+        // Tudo que não é tag vai para o canal de comandos (respostas e eventos).
+        if (raw.startsWith("#") && !X714Protocol.isTag(line)) commandChannel.onLine(raw)
+    }
+
+    /** Linha `#t+@epc|tid|ant|rssi|protect` (já normalizada); EPC/TID em maiúsculas. */
     private fun parseTag(line: String) {
-        // line já está em lowercase; epc/tid convertidos para uppercase (padrão RFID)
-        val body = line.removePrefix("#t+@")
-        val parts = body.split("|")
+        val parts = line.removePrefix("#t+@").split("|")
         if (parts.size < 4) {
-            Log.w(TAG, "Formato de tag inesperado: $line")
+            Log.w(tag, "Formato de tag inesperado: $line")
             return
         }
-        val epc  = parts[0].trim().uppercase()
-        val tid  = parts.getOrNull(1)?.trim()?.uppercase() ?: ""
-        val rssi = parts.getOrNull(3)?.trim() ?: ""
+        val epc = parts[0].trim().uppercase()
+        val tid = parts[1].trim().uppercase()
+        val antenna = parts[2].trim().toIntOrNull() ?: 1
+        val rssi = parts[3].trim()
         if (epc.isBlank()) return
-        // O leitor envia EPC e TID na mesma linha. No modo EPC+TID, linha sem TID é descartada;
+        // EPC e TID chegam na mesma linha. No modo EPC+TID uma linha sem TID é descartada;
         // no modo EPC o TID é ignorado.
         val mode = inventoryMode
         if (!mode.accepts(tid)) return
-        _tagChannel.tryEmit(RfidTag(epc = epc, rssi = rssi, tid = if (mode.readsTid) tid else ""))
+        _tags.tryEmit(
+            RfidTag(epc = epc, rssi = rssi, tid = if (mode.readsTid) tid else "", antenna = antenna)
+        )
     }
 
-    // ── Escrita BLE (fila serializada) ────────────────────────────────────────
-
-    /**
-     * Enfileira [text] para envio via characteristic RX.
-     * Strings maiores que [MTU_PAYLOAD] bytes são fragmentadas automaticamente.
-     */
-    private fun enqueueWrite(text: String) {
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        val payload = mtuPayload // snapshot para evitar race se mudar durante loop
-        var offset = 0
-        while (offset < bytes.size) {
-            val chunk = bytes.copyOfRange(offset, minOf(offset + payload, bytes.size))
-            writeQueue.offer(chunk)
-            offset += payload
-        }
-        drainWriteQueue()
-    }
-
-    /**
-     * Processa o próximo item da fila se nenhum write estiver em andamento.
-     * Deve ser chamado depois de enfileirar ou em onCharacteristicWrite.
-     */
-    private fun drainWriteQueue() {
-        val char = rxChar ?: return
-        val g = gatt ?: return
-        synchronized(writeLock) {
-            if (writeInProgress) return
-            val chunk = writeQueue.poll() ?: return
-            writeInProgress = true
-            lastSentChunk = chunk
-            writeSentAtMs = System.currentTimeMillis()
-            Log.v(TAG, "TX chunk (${chunk.size}B): ${chunk.toString(Charsets.UTF_8).trimEnd()}")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeCharacteristic(
-                    char, chunk,
-                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                char.value = chunk
-                @Suppress("DEPRECATION")
-                char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                @Suppress("DEPRECATION")
-                g.writeCharacteristic(char)
-            }
-        }
-    }
+    // ── Envio ─────────────────────────────────────────────────────────────────
 
     private fun sendCommand(cmd: String) {
+        val t = transport ?: return
         log("→ $cmd")
-        enqueueWrite("$cmd\n") // \n é adicionado aqui — NUNCA no caller
+        t.write("$cmd\n") // \n é adicionado aqui — NUNCA no caller
+    }
+
+    // ── Queda do enlace ───────────────────────────────────────────────────────
+
+    private fun handleClosed(reason: String) {
+        log("Enlace encerrado: $reason")
+        _inventoryState.value = false
+        setupDeferred?.complete(false)
+        setupDeferred = null
+        _connectionState.value = ReaderConnectionState.DISCONNECTED
     }
 
     // ── IRfidReader ───────────────────────────────────────────────────────────
 
     override suspend fun connect(context: Context): Boolean = withContext(Dispatchers.IO) {
-        val mac = targetMacAddress
-        if (mac.isNullOrBlank()) {
-            Log.e(TAG, "MAC não definido — chame targetMacAddress antes de connect()")
-            return@withContext false
+        val s = settings
+        closeTransport()
+
+        val newTransport: X714Transport = when (s.link) {
+            X714Link.BLE -> {
+                val mac = targetMacAddress
+                if (mac.isNullOrBlank()) {
+                    log("ERRO: endereço BLE não definido")
+                    return@withContext false
+                }
+                X714BleTransport(context, mac, s.bleMtu, ::log, ::processIncoming, ::handleClosed)
+            }
+
+            X714Link.SERIAL -> X714SerialTransport(
+                s.serialPort, s.serialBaud, s.serialConfigure, s.commandIntervalMs,
+                ::log, ::processIncoming, ::handleClosed
+            )
         }
+
         _connectionState.value = ReaderConnectionState.CONNECTING
-        synchronized(lineBuffer) { lineBuffer.clear() }
-        writeQueue.clear()
-        writeInProgress = false
-        mtuPayload = 20 // reset ao padrão BLE antes de cada nova conexão
-        startWriteWatchdog()
-
-        val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val adapter = btManager?.adapter
-        if (adapter == null || !adapter.isEnabled) {
-            Log.e(TAG, "Bluetooth indisponível ou desligado")
-            _connectionState.value = ReaderConnectionState.ERROR
-            return@withContext false
-        }
-
-        val device = try {
-            adapter.getRemoteDevice(mac)
-        } catch (e: Exception) {
-            Log.e(TAG, "MAC inválido: $mac", e)
-            _connectionState.value = ReaderConnectionState.ERROR
-            return@withContext false
-        }
+        assembler.reset()
+        val startMs = System.currentTimeMillis()
+        log("Conectando ao X714 por ${if (s.link == X714Link.BLE) "Bluetooth" else "serial"}...")
 
         val deferred = CompletableDeferred<Boolean>()
         setupDeferred = deferred
+        transport = newTransport
 
-        val startMs = System.currentTimeMillis()
-        Log.i(TAG, "X714.connect start mac=$mac t=$startMs")
-        log("Conectando a $mac...")
-
-        // connectGatt precisa ser chamado na Main thread para callbacks corretos
-        withContext(Dispatchers.Main) {
-            gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-        }
-
-        if (gatt == null) {
-            Log.e(TAG, "connectGatt retornou null")
-            _connectionState.value = ReaderConnectionState.ERROR
-            setupDeferred = null
+        if (!newTransport.open(s.connectTimeoutMs)) {
+            failConnect("não foi possível abrir o enlace")
             return@withContext false
         }
 
-        // Timeout: 15s total (inclui GATT connect + service discovery + setup + #setup_done).
-        // O leitor responde ao setup rapidamente após a conexão BLE ser estabelecida.
-        val ready = withTimeoutOrNull(15_000L) { deferred.await() } ?: false
+        log("Enviando ${s.setupCommands.size} comando(s) de setup...")
+        s.setupCommands.forEach { sendCommand(it) }
+        log("Setup enfileirado — aguardando ${if (s.waitSetupDone) "#setup_done" else "#pong"}...")
+
+        val ready = withTimeoutOrNull(s.setupTimeoutMs) { deferred.await() } ?: false
         val elapsed = System.currentTimeMillis() - startMs
-        Log.i(TAG, "X714.connect end ready=$ready elapsed=${elapsed}ms")
+        Log.i(tag, "X714.connect ready=$ready elapsed=${elapsed}ms")
 
         if (!ready) {
-            Log.e(TAG, "Timeout ou falha ao conectar/receber #setup_done (${elapsed}ms)")
-            log("ERRO: sem resposta do leitor em ${elapsed}ms. Verifique se está ligado e próximo.")
-            _connectionState.value = ReaderConnectionState.ERROR
-            setupDeferred = null
-            gatt?.disconnect()
-            gatt?.close()
-            gatt = null
-            rxChar = null
+            failConnect("sem resposta do leitor em ${elapsed}ms. Verifique se está ligado e conectado.")
         }
         ready
     }
 
-    override suspend fun disconnect() = withContext(Dispatchers.IO) {
-        stopWriteWatchdog()
+    private suspend fun failConnect(reason: String) {
+        log("ERRO: $reason")
+        setupDeferred = null
+        closeTransport()
+        _connectionState.value = ReaderConnectionState.ERROR
+    }
+
+    private suspend fun closeTransport() {
+        val t = transport ?: return
+        transport = null
         try {
-            writeQueue.clear()
-            lastSentChunk = null
-            writeInProgress = false
-            if (_inventoryState.value) {
-                // Tenta parar leitura antes de desconectar (best-effort, sem await)
-                gatt?.let { g -> rxChar?.let { c ->
-                    val bytes = "#read:off\n".toByteArray(Charsets.UTF_8)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        g.writeCharacteristic(c, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        c.value = bytes
-                        @Suppress("DEPRECATION")
-                        c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                        @Suppress("DEPRECATION")
-                        g.writeCharacteristic(c)
-                    }
-                }}
-            }
-            gatt?.disconnect()
-            gatt?.close()
+            t.close()
         } catch (e: Exception) {
-            Log.e(TAG, "Erro ao desconectar", e)
+            Log.e(tag, "Erro ao fechar o transporte", e)
+        }
+    }
+
+    override suspend fun disconnect() = withContext(Dispatchers.IO) {
+        try {
+            if (_inventoryState.value) sendCommand("#read:off") // best-effort, sem aguardar
+            setupDeferred?.complete(false)
+            setupDeferred = null
+            closeTransport()
         } finally {
-            gatt = null
-            rxChar = null
             _inventoryState.value = false
             _connectionState.value = ReaderConnectionState.DISCONNECTED
         }
@@ -631,14 +303,14 @@ class X714Reader : IRfidReader {
     }
 
     override fun startInventory(): Boolean {
-        sendCommand("#read:on")
-        // _isInventorying será atualizado ao receber "#read:on" do leitor
+        if (transport == null) return false
+        sendCommand("#read:on") // o estado é atualizado ao receber #read:on do leitor
         return true
     }
 
     override fun stopInventory(): Boolean {
+        if (transport == null) return false
         sendCommand("#read:off")
-        // _isInventorying será atualizado ao receber "#read:off" do leitor
         return true
     }
 
@@ -647,45 +319,52 @@ class X714Reader : IRfidReader {
     override suspend fun applyConfig(config: ReaderConfig): Boolean = withContext(Dispatchers.IO) {
         var ok = true
 
-        // Potência
-        val pwrD = CompletableDeferred<Int>()
-        powerDeferred = pwrD
+        val pwr = CompletableDeferred<Int>()
+        powerDeferred = pwr
         sendCommand("#read_power:${config.txPower}")
-        val power = withTimeoutOrNull(5_000L) { pwrD.await() }
+        val power = withTimeoutOrNull(5_000L) { pwr.await() }
         if (power != null) cachedPower = power else { ok = false; powerDeferred = null }
 
-        // Session
-        val sesD = CompletableDeferred<Int>()
-        sessionDeferred = sesD
+        val ses = CompletableDeferred<Int>()
+        sessionDeferred = ses
         sendCommand("#session:${config.session}")
-        val session = withTimeoutOrNull(5_000L) { sesD.await() }
+        val session = withTimeoutOrNull(5_000L) { ses.await() }
         if (session != null) cachedSession = session else { ok = false; sessionDeferred = null }
 
-        Log.i(TAG, "applyConfig ok=$ok power=${cachedPower} session=${cachedSession}")
+        Log.i(tag, "applyConfig ok=$ok power=$cachedPower session=$cachedSession")
         inventoryMode = config.inventoryMode
         ok
     }
 
     override suspend fun readConfig(): ReaderConfig = withContext(Dispatchers.IO) {
-        // Potência
-        val pwrD = CompletableDeferred<Int>()
-        powerDeferred = pwrD
-        sendCommand("#get_power")
-        val power = withTimeoutOrNull(5_000L) { pwrD.await() } ?: cachedPower
+        val pwr = CompletableDeferred<Int>()
+        powerDeferred = pwr
+        sendCommand("#get_power") // responde #ANT_POWER:x (firmwares antigos: #POWER:x)
+        val power = withTimeoutOrNull(5_000L) { pwr.await() } ?: cachedPower
         powerDeferred = null
 
-        // Session
-        val sesD = CompletableDeferred<Int>()
-        sessionDeferred = sesD
+        val ses = CompletableDeferred<Int>()
+        sessionDeferred = ses
         sendCommand("#get_session")
-        val session = withTimeoutOrNull(5_000L) { sesD.await() } ?: cachedSession
+        val session = withTimeoutOrNull(5_000L) { ses.await() } ?: cachedSession
         sessionDeferred = null
 
-        Log.i(TAG, "readConfig power=$power session=$session")
+        Log.i(tag, "readConfig power=$power session=$session")
         ReaderConfig(txPower = power, session = session, inventoryMode = inventoryMode)
     }
 
     // O X714 não tem gatilho físico mapeado no app (usa GPI interno via #in_1)
     override fun onTriggerPressed(): Boolean = false
     override fun onTriggerReleased(): Boolean = false
+
+    // ── Extras ────────────────────────────────────────────────────────────────
+
+    /** Informações do leitor (`#get_info`): name, bt_mac, eth_mac, ip, version, power. Vazio se falhar. */
+    suspend fun readInfo(): Map<String, String> =
+        commandChannel.execute("get_info").fields()
+
+    companion object {
+        /** Portas seriais candidatas do aparelho (`/dev/ttyACM*`, `ttyUSB*`, `ttyS*`...). */
+        fun listSerialPorts(): List<String> = X714SerialTransport.listPorts()
+    }
 }

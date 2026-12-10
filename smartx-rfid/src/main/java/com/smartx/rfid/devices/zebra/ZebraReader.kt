@@ -42,6 +42,14 @@ class ZebraReader : IRfidReader {
         SERIAL
     }
 
+    companion object {
+        /** Parâmetro de conexão: filtrar tags repetidas no próprio leitor. */
+        const val PARAM_UNIQUE_TAG_REPORT = "unique_tag_report"
+
+        /** Parâmetro de conexão: receber eventos do gatilho físico. */
+        const val PARAM_HANDHELD_EVENTS = "handheld_trigger_events"
+    }
+
     override val readerId: String = "ZEBRA"
     override val displayName: String = "Zebra RFID"
     override val isBle: Boolean = true
@@ -60,7 +68,26 @@ class ZebraReader : IRfidReader {
             transportMode = TransportMode.BLUETOOTH
             targetMacAddress = request.address
         }
+        val params = resolveConnectionParams(request)
+        uniqueTagReport = params.getBoolean(PARAM_UNIQUE_TAG_REPORT, false)
+        handheldTriggerEvents = params.getBoolean(PARAM_HANDHELD_EVENTS, true)
     }
+
+    @Volatile private var uniqueTagReport = false
+    @Volatile private var handheldTriggerEvents = true
+
+    override fun connectionParams(option: ConnectionOption?): List<ReaderParam> = listOf(
+        ReaderParam(
+            key = PARAM_UNIQUE_TAG_REPORT, label = "Relatar cada tag uma vez", type = ParamType.BOOLEAN,
+            defaultValue = "false", group = "reading",
+            description = "Ligado: o leitor Zebra filtra tags repetidas (unique tag report)."
+        ),
+        ReaderParam(
+            key = PARAM_HANDHELD_EVENTS, label = "Eventos do gatilho", type = ParamType.BOOLEAN,
+            defaultValue = "true", group = "reading", advanced = true,
+            description = "Recebe os eventos do gatilho físico do leitor."
+        )
+    )
 
     private val TAG = "ZebraReader"
 
@@ -245,10 +272,10 @@ class ZebraReader : IRfidReader {
                 // configure events
                 rfidReader!!.Events.addEventsListener(eventsListener)
                 rfidReader!!.Events.setTagReadEvent(true)
-                rfidReader!!.Events.setHandheldEvent(true)
+                rfidReader!!.Events.setHandheldEvent(handheldTriggerEvents)
                 // Do not attach extra tag data to read events to reduce processing overhead (Zebra não envia TID aqui)
                 try { rfidReader!!.Events.setAttachTagDataWithReadEvent(false) } catch (_: Exception) {}
-                try { rfidReader!!.Config.setUniqueTagReport(false) } catch (_: Exception) {}
+                try { rfidReader!!.Config.setUniqueTagReport(uniqueTagReport) } catch (_: Exception) {}
                 try {
                     val pows = try { rfidReader!!.ReaderCapabilities.getTransmitPowerLevelValues() } catch (_: Exception) { null }
                     val antCount = try { rfidReader!!.ReaderCapabilities.getNumAntennaSupported() } catch (_: Exception) { -1 }

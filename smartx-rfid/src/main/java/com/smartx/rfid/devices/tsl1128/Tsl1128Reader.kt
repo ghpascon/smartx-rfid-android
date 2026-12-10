@@ -44,6 +44,16 @@ class Tsl1128Reader : IRfidReader {
     override val displayName: String = "TSL 1128"
     override val isBle: Boolean = true
 
+    @Volatile private var connectTimeoutMs = 20_000L
+
+    override fun connectionParams(option: ConnectionOption?): List<ReaderParam> =
+        listOf(ReaderParam.connectTimeout(20_000L))
+
+    override fun prepareConnection(request: ConnectionRequest) {
+        targetMacAddress = request.address
+        connectTimeoutMs = resolveConnectionParams(request).getLong(ReaderParam.KEY_CONNECT_TIMEOUT_MS, 20_000L)
+    }
+
     private val TAG = "Tsl1128Reader"
 
     override var targetMacAddress: String? = null
@@ -217,7 +227,7 @@ class Tsl1128Reader : IRfidReader {
                 return@withContext false
             }
 
-            val ok = withTimeoutOrNull(20_000L) { deferred.await() } ?: false
+            val ok = withTimeoutOrNull(connectTimeoutMs) { deferred.await() } ?: false
             commander.stateChangedEvent().removeObserver(observer)
 
             if (ok) {

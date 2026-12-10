@@ -28,6 +28,36 @@ class XR2Reader : IRfidReader {
     override val isBle: Boolean = false
     override val capabilities = ReaderCapabilities(usesKeyEventTrigger = true)
 
+    companion object {
+        /** Parâmetro de conexão: espera (ms) para o módulo estabilizar após ligar. */
+        const val PARAM_POWER_ON_DELAY_MS = "power_on_delay_ms"
+
+        /** Parâmetro de conexão: remover o gatilho das teclas de scan de código de barras. */
+        const val PARAM_CONFIGURE_SCAN_KEYS = "configure_scan_keys"
+    }
+
+    @Volatile private var powerOnDelayMs = 1500L
+    @Volatile private var configureScanKeys = true
+
+    override fun connectionParams(option: ConnectionOption?): List<ReaderParam> = listOf(
+        ReaderParam(
+            key = PARAM_POWER_ON_DELAY_MS, label = "Espera após ligar o módulo", type = ParamType.INT,
+            defaultValue = "1500", group = "connection", min = 0, max = 10_000, unit = "ms", advanced = true,
+            description = "O SDK precisa de um tempo para o módulo estabilizar após ligar."
+        ),
+        ReaderParam(
+            key = PARAM_CONFIGURE_SCAN_KEYS, label = "Reservar gatilho ao RFID", type = ParamType.BOOLEAN,
+            defaultValue = "true", group = "connection", advanced = true,
+            description = "Remove o gatilho das teclas do leitor de código de barras."
+        )
+    )
+
+    override fun prepareConnection(request: ConnectionRequest) {
+        val params = resolveConnectionParams(request)
+        powerOnDelayMs = params.getLong(PARAM_POWER_ON_DELAY_MS, 1500L)
+        configureScanKeys = params.getBoolean(PARAM_CONFIGURE_SCAN_KEYS, true)
+    }
+
     private val TAG = "XR2Reader"
 
     private val _connectionState = MutableStateFlow(ReaderConnectionState.DISCONNECTED)
@@ -79,11 +109,11 @@ class XR2Reader : IRfidReader {
         return@withContext try {
             // Remove keycode 523 (trigger) da lista de scan de código de barras
             // para que o gatilho nunca acione o leitor óptico.
-            configureBarcodeScanKeys()
+            if (configureScanKeys) configureBarcodeScanKeys()
 
             RFIDSDKManager.getInstance().power(true)
-            // SDK precisa de ~1500ms para o módulo estabilizar após ligar
-            SystemClock.sleep(1500)
+            // SDK precisa de ~1500ms (padrão) para o módulo estabilizar após ligar
+            if (powerOnDelayMs > 0) SystemClock.sleep(powerOnDelayMs)
 
             val connected = RFIDSDKManager.getInstance().connect()
             Log.i(TAG, "RFIDSDKManager.connect() = $connected")
@@ -118,7 +148,7 @@ class XR2Reader : IRfidReader {
             Log.e(TAG, "Erro ao desconectar XR2", e)
         } finally {
             // Mantém o trigger fora das teclas de scanner também ao desconectar.
-            configureBarcodeScanKeys()
+            if (configureScanKeys) configureBarcodeScanKeys()
             _connectionState.value = ReaderConnectionState.DISCONNECTED
         }
         Unit

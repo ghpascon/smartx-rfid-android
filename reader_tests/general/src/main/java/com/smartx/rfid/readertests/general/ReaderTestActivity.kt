@@ -33,7 +33,10 @@ import com.smartx.rfid.ble.BleScanner
 import com.smartx.rfid.core.ConnectionOption
 import com.smartx.rfid.core.ConnectionRequest
 import com.smartx.rfid.core.IRfidReader
+import com.smartx.rfid.core.ParamType
+import com.smartx.rfid.core.ReaderCommandSpec
 import com.smartx.rfid.core.ReaderConfig
+import com.smartx.rfid.core.ReaderParam
 import com.smartx.rfid.manager.ReaderManager
 import com.smartx.rfid.manager.ReaderRegistry
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +57,8 @@ import java.util.Locale
  * Tudo é montado a partir da biblioteca, sem conhecer leitores concretos:
  * - leitores: `ReaderRegistry` (novos leitores aparecem sozinhos);
  * - formas de conexão: `reader.connectionOptions`; BLE usa `BleScanner`;
+ * - parâmetros de conexão: `reader.connectionParams(option)`, campos gerados do esquema (vazio = padrão do leitor);
+ * - comandos do leitor: `reader.commands` (catálogo + comando cru), quando o leitor oferece;
  * - configuração: `ReaderConfig` (potência, sessão, RSSI, região); o modo é sempre EPC + TID;
  * - leitura: botão na tela (liga/desliga) ou gatilho físico (`capabilities.triggerKeyCodes`).
  *
@@ -86,6 +91,20 @@ class ReaderTestActivity : Activity() {
     private var lastTag = "-"
     private var wasInventorying = false
 
+    // Parâmetros dinâmicos e comandos
+    private class ParamInputs {
+        val getters = LinkedHashMap<String, () -> String?>()
+        fun values(): Map<String, String> =
+            getters.mapNotNull { (key, get) -> get()?.let { key to it } }.toMap()
+    }
+
+    private val connInputs = ParamInputs()
+    private val cmdInputs = ParamInputs()
+    private var showAdvanced = false
+    private var cmdSpecs: List<ReaderCommandSpec> = emptyList()
+    private var cmdReader: IRfidReader? = null
+    private var cmdLinesJob: Job? = null
+
     private val logLines = ArrayDeque<String>()
     private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
@@ -96,6 +115,12 @@ class ReaderTestActivity : Activity() {
     private lateinit var bleRow: LinearLayout
     private lateinit var deviceSpinner: Spinner
     private lateinit var scanButton: Button
+    private lateinit var paramsBox: LinearLayout
+    private lateinit var cmdCard: LinearLayout
+    private lateinit var cmdSpinner: Spinner
+    private lateinit var cmdDesc: TextView
+    private lateinit var cmdArgsBox: LinearLayout
+    private lateinit var rawField: EditText
     private lateinit var powerField: EditText
     private lateinit var rssiField: EditText
     private lateinit var regionField: EditText
@@ -198,6 +223,7 @@ class ReaderTestActivity : Activity() {
                 } else if (!s.isConnected) {
                     shownConfig = null
                 }
+                updateCommands(if (s.isConnected) s.activeReader else null)
             }
         }
         uiScope.launch {
@@ -238,7 +264,10 @@ class ReaderTestActivity : Activity() {
         uiScope.launch {
             log("Conectando em ${reader.displayName} [${reader.readerId}]" +
                 (option?.let { " via ${it.label}" } ?: "") + (address?.let { " ($it)" } ?: "") + "...")
-            val ok = manager.connect(reader, ConnectionRequest(option, address))
+            val sent = connInputs.values()
+            log("Parâmetros enviados (${sent.size}): " + sent.keys.joinToString().ifEmpty { "nenhum (padrões do leitor)" })
+            val request = ConnectionRequest(option, address).withParams(sent)
+            val ok = manager.connect(reader, request)
             log(if (ok) "CONECTADO em ${reader.displayName}" else "FALHA: ${manager.state.value.lastError}")
         }
     }
@@ -272,6 +301,140 @@ class ReaderTestActivity : Activity() {
         uiScope.launch {
             val ok = manager.applyConfig(config)
             log(if (ok) "Configuração aplicada: $config" else "FALHA ao aplicar configuração.")
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Comandos do leitor (reader.commands)
+    // ---------------------------------------------------------------------
+
+    private fun updateCommands(reader: IRfidReader?) {
+        if (reader === cmdReader) return
+        cmdReader = reader
+        cmdLinesJob?.cancel()
+        val cmds = reader?.commands
+        if (reader == null || cmds == null) {
+            cmdCard.visibility = View.GONE
+            cmdSpecs = emptyList()
+            return
+        }
+        cmdSpecs = cmds.catalog
+        cmdSpinner.setItems(cmdSpecs.map { "${it.group}  ·  ${it.label}${if (it.dangerous) "  (!)" else ""}" })
+        cmdCard.visibility = View.VISIBLE
+        cmdLinesJob = uiScope.launch { cmds.lines.collect { log("leitor: $it") } }
+    }
+
+    private fun onCommandSelected(index: Int) {
+        val spec = cmdSpecs.getOrNull(index) ?: return
+        cmdDesc.text = spec.description.ifBlank { spec.template }
+        renderParams(cmdArgsBox, spec.params, cmdInputs, includeAdvanced = true)
+    }
+
+    private fun runCommand() {
+        val cmds = manager.activeReader?.commands ?: return log("Conecte antes de enviar comandos.")
+        val spec = cmdSpecs.getOrNull(cmdSpinner.selectedItemPosition) ?: return
+        val args = cmdInputs.values()
+        uiScope.launch {
+            val r = cmds.execute(spec.id, args)
+            log("CMD ${spec.id} -> ${if (r.ok) "ok" else r.error}  [${r.command}]")
+        }
+    }
+
+    private fun sendRawCommand() {
+        val cmds = manager.activeReader?.commands ?: return log("Conecte antes de enviar comandos.")
+        val text = rawField.text.toString().trim()
+        if (text.isEmpty()) return
+        uiScope.launch {
+            val r = cmds.sendRaw(text)
+            log("RAW $text -> ${if (r.ok) "ok" else r.error}")
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Campos gerados a partir de ReaderParam
+    // ---------------------------------------------------------------------
+
+    private fun renderConnectionParams() {
+        val reader = selectedReader ?: return
+        renderParams(paramsBox, reader.connectionParams(selectedOption), connInputs, showAdvanced)
+    }
+
+    /** Campo vazio (ou "(padrão)") não é enviado: vale o padrão do leitor. */
+    private fun renderParams(box: LinearLayout, params: List<ReaderParam>, inputs: ParamInputs, includeAdvanced: Boolean) {
+        box.removeAllViews()
+        inputs.getters.clear()
+        val visible = params.filter { includeAdvanced || !it.advanced }
+        if (visible.isEmpty()) {
+            box.addView(TextView(this).apply {
+                text = if (params.isEmpty()) "Sem parâmetros." else "Somente parâmetros avançados."
+                textSize = 12f
+                setTextColor(COLOR_MUTED)
+            })
+            return
+        }
+        visible.groupBy { it.group }.forEach { (group, list) ->
+            box.addView(TextView(this).apply {
+                text = group.uppercase()
+                textSize = 10f
+                letterSpacing = 0.08f
+                setTextColor(COLOR_MUTED)
+                setPadding(dp(2), dp(8), 0, dp(2))
+            })
+            list.forEach { box.addView(paramView(it, inputs)) }
+        }
+    }
+
+    private fun paramView(p: ReaderParam, inputs: ParamInputs): View {
+        val unit = p.unit?.let { " ($it)" }.orEmpty()
+        val range = if (p.min != null || p.max != null) " [${p.min ?: ""}..${p.max ?: ""}]" else ""
+        val input: View = when {
+            p.type == ParamType.BOOLEAN || p.type == ParamType.CHOICE -> {
+                val options = if (p.type == ParamType.BOOLEAN) listOf("true" to "Sim", "false" to "Não")
+                else p.options.map { it.value to it.label }
+                val sp = Spinner(this)
+                val defaultLabel = p.defaultValue?.let { d -> options.firstOrNull { it.first == d }?.second ?: d }
+                sp.setItems(listOf("(padrão${defaultLabel?.let { ": $it" } ?: ""})") + options.map { it.second })
+                inputs.getters[p.key] = { options.getOrNull(sp.selectedItemPosition - 1)?.first }
+                boxed(sp)
+            }
+            else -> EditText(this).apply {
+                textSize = 14f
+                hint = p.defaultValue ?: "(vazio = padrão do leitor)"
+                background = rounded(COLOR_BG, 10, COLOR_BORDER)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                when {
+                    p.type == ParamType.PASSWORD ->
+                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    p.type == ParamType.INT ->
+                        inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+                    p.multiline -> {
+                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                        minLines = 3
+                        gravity = Gravity.TOP
+                    }
+                    else -> inputType = InputType.TYPE_CLASS_TEXT
+                }
+                if (!p.multiline) setSingleLine()
+                inputs.getters[p.key] = { text.toString().trim().ifEmpty { null } }
+            }
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+            addView(TextView(context).apply {
+                text = p.label + unit + range + if (p.required) " *" else ""
+                textSize = 11f
+                setTextColor(COLOR_TEXT)
+                setPadding(dp(2), 0, 0, dp(3))
+            })
+            if (p.description.isNotBlank()) addView(TextView(context).apply {
+                text = p.description
+                textSize = 10f
+                setTextColor(COLOR_MUTED)
+                setPadding(dp(2), 0, 0, dp(3))
+            })
+            addView(input)
         }
     }
 
@@ -361,6 +524,7 @@ class ReaderTestActivity : Activity() {
             )
         }
         updateBleRow()
+        renderConnectionParams()
     }
 
     private fun updateBleRow() {
@@ -484,6 +648,7 @@ class ReaderTestActivity : Activity() {
         optionSpinner = spinner { index ->
             selectedOption = selectedReader?.connectionOptions?.getOrNull(index)
             updateBleRow()
+            renderConnectionParams()
         }
         deviceSpinner = spinner { index -> selectedDevice = devices.getOrNull(index) }
         scanButton = button("BUSCAR", COLOR_SECONDARY) { scanDevices() }.also {
@@ -498,11 +663,22 @@ class ReaderTestActivity : Activity() {
             })
             addView(scanButton)
         }
+        paramsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val advancedBox = CheckBox(this).apply {
+            text = "Mostrar parâmetros avançados"
+            textSize = 13f
+            setOnCheckedChangeListener { _, checked ->
+                showAdvanced = checked
+                renderConnectionParams()
+            }
+        }
         content.addView(
             card(
                 "CONEXÃO",
                 boxed(optionSpinner),
                 bleRow,
+                advancedBox,
+                paramsBox,
                 row(button("CONECTAR", COLOR_PRIMARY) { connect() }, button("DESCONECTAR", COLOR_MUTED) { disconnect() })
             )
         )
@@ -540,6 +716,37 @@ class ReaderTestActivity : Activity() {
                 row(stat("ÚNICAS", uniqueView), stat("LEITURAS", readsView), stat("GATILHO", triggerView))
             )
         )
+
+        // Comandos do leitor (visível só quando o leitor conectado oferece reader.commands)
+        cmdSpinner = spinner { index -> onCommandSelected(index) }
+        cmdDesc = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(COLOR_MUTED)
+            setPadding(dp(2), dp(4), 0, dp(4))
+        }
+        cmdArgsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        rawField = EditText(this).apply {
+            textSize = 13f
+            hint = "comando cru (ex.: get_info)"
+            setSingleLine()
+            background = rounded(COLOR_BG, 10, COLOR_BORDER)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f)
+                .apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+        }
+        cmdCard = card(
+            "COMANDOS DO LEITOR",
+            boxed(cmdSpinner),
+            cmdDesc,
+            cmdArgsBox,
+            button("EXECUTAR", COLOR_SECONDARY) { runCommand() }.also {
+                it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+                    .apply { setMargins(dp(3), dp(6), dp(3), dp(3)) }
+            },
+            row(rawField, button("ENVIAR", COLOR_MUTED) { sendRawCommand() })
+        ).apply { visibility = View.GONE }
+        content.addView(cmdCard)
 
         // Tags
         tagsView = TextView(this).apply {
@@ -586,7 +793,11 @@ class ReaderTestActivity : Activity() {
             addView(header)
             addView(ScrollView(context).apply {
                 isFillViewport = true
+                // Evita que o foco inicial em um campo role a tela para longe do seletor de leitor.
+                isFocusableInTouchMode = true
+                descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
                 addView(content)
+                post { requestFocus(); scrollTo(0, 0) }
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
     }

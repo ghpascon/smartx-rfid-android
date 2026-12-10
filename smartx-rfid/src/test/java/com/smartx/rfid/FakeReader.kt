@@ -1,10 +1,13 @@
 package com.smartx.rfid
 
 import android.content.Context
+import com.smartx.rfid.core.ConnectionOption
+import com.smartx.rfid.core.ConnectionRequest
 import com.smartx.rfid.core.IRfidReader
 import com.smartx.rfid.core.ReaderCapabilities
 import com.smartx.rfid.core.ReaderConfig
 import com.smartx.rfid.core.ReaderConnectionState
+import com.smartx.rfid.core.ReaderParam
 import com.smartx.rfid.core.RfidTag
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -30,6 +33,18 @@ class FakeReader(
 
     override var targetMacAddress: String? = null
 
+    /** Parâmetros de conexão que este leitor falso declara. */
+    var paramSchema: List<ReaderParam> = emptyList()
+
+    /** Último pedido recebido em prepareConnection. */
+    var lastRequest: ConnectionRequest? = null
+
+    override fun connectionParams(option: ConnectionOption?): List<ReaderParam> = paramSchema
+
+    override fun prepareConnection(request: ConnectionRequest) {
+        lastRequest = request
+        if (isBle) targetMacAddress = request.address
+    }
     var connectCalls = 0
     var appliedConfigs = mutableListOf<ReaderConfig>()
     private var inventorying = false

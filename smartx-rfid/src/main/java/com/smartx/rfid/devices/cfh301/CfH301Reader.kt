@@ -14,8 +14,12 @@ import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import com.smartx.rfid.core.ConnectionOption
+import com.smartx.rfid.core.ConnectionRequest
 import com.smartx.rfid.core.IRfidReader
+import com.smartx.rfid.core.ParamType
 import com.smartx.rfid.core.ReaderConfig
+import com.smartx.rfid.core.ReaderParam
 import com.smartx.rfid.core.ReaderConnectionState
 import com.smartx.rfid.core.RfidTag
 import kotlinx.coroutines.CompletableDeferred
@@ -55,6 +59,30 @@ class CfH301Reader : IRfidReader {
     override val isBle: Boolean = true
 
     override var targetMacAddress: String? = null
+
+    @Volatile private var connectTimeoutMs = 20_000L
+    @Volatile private var requestedMtu = 247
+
+    companion object {
+        /** Chave do parâmetro de conexão com o MTU BLE solicitado. */
+        const val PARAM_MTU = "mtu"
+    }
+
+    override fun connectionParams(option: ConnectionOption?): List<ReaderParam> = listOf(
+        ReaderParam.connectTimeout(20_000L),
+        ReaderParam(
+            key = PARAM_MTU, label = "MTU BLE solicitado", type = ParamType.INT,
+            defaultValue = "247", group = "ble", min = 23, max = 517, unit = "bytes", advanced = true,
+            description = "Quanto maior, menos pacotes por frame."
+        )
+    )
+
+    override fun prepareConnection(request: ConnectionRequest) {
+        targetMacAddress = request.address
+        val params = resolveConnectionParams(request)
+        connectTimeoutMs = params.getLong(ReaderParam.KEY_CONNECT_TIMEOUT_MS, 20_000L)
+        requestedMtu = params.getInt(PARAM_MTU, 247)
+    }
 
     private val TAG = "CfH301Reader"
 
@@ -155,7 +183,7 @@ class CfH301Reader : IRfidReader {
 
             txRxCharacteristic = target
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                runCatching { gatt.requestMtu(247) }
+                runCatching { gatt.requestMtu(requestedMtu) }
             }
 
             val notifyEnabled = gatt.setCharacteristicNotification(target, true)
@@ -263,7 +291,7 @@ class CfH301Reader : IRfidReader {
             device.connectGatt(context.applicationContext, false, gattCallback)
         }
 
-        val ready = withTimeoutOrNull(20_000L) { connectDeferred?.await() } ?: false
+        val ready = withTimeoutOrNull(connectTimeoutMs) { connectDeferred?.await() } ?: false
         connectDeferred = null
         if (!ready) {
             Log.e(TAG, "Timeout/Falha ao conectar no CF-H301")

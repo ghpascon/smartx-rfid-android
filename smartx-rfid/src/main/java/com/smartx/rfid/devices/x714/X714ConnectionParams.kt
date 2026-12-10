@@ -10,9 +10,9 @@ import com.smartx.rfid.core.ReaderParam
 enum class X714Link { BLE, SERIAL }
 
 /**
- * Parâmetros de conexão do X714: apenas o necessário para abrir o link (BLE ou serial) e concluir
- * o setup. O comportamento do leitor é fixo ([FIXED_COMMANDS]); potência e sessão vêm do
- * `ReaderConfig`, e qualquer outro ajuste pode ser feito pelo catálogo de comandos (`reader.commands`).
+ * Parâmetros de conexão do X714: transporte, setup e configuração inicial do inventário. O
+ * comportamento base do leitor é fixo ([FIXED_COMMANDS]); potência e sessão vêm do `ReaderConfig`.
+ * Ajustes posteriores podem ser feitos pelo catálogo de comandos (`reader.commands`).
  */
 object X714ConnectionParams {
 
@@ -24,6 +24,12 @@ object X714ConnectionParams {
     const val BLE_MTU = "ble_mtu"
     const val SETUP_TIMEOUT_MS = "setup_timeout_ms"
     const val WAIT_SETUP_DONE = "wait_setup_done"
+    const val RF_MODE = "rf_mode"
+    const val READ_TID = "read_tid"
+    const val Q_VALUE = "q_value"
+    const val INV_TARGET = "inv_target"
+    const val SCAN_TIME = "scan_time"
+    const val INV_MASK = "inv_mask"
 
     /** Velocidades seriais aceitas como sugestão. */
     val BAUD_RATES = listOf(9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)
@@ -76,22 +82,47 @@ object X714ConnectionParams {
             "Quanto maior, menos pacotes por comando.", advanced = true)
     )
 
-    /**
-     * Serial: totalmente automática, sem parâmetros na tela. A porta é a do USB com VID 1 / PID 1
-     * (veja [X714SerialTransport.findByUsbId]), a 115200 bps, com setup e tempos padrão. As chaves
-     * [SERIAL_PORT], [SERIAL_BAUD], [SERIAL_CONFIGURE] e [COMMAND_INTERVAL_MS] ainda são aceitas em
-     * `ConnectionRequest.params` como ajuste manual, mas não são oferecidas.
-     */
-    @Suppress("UNUSED_PARAMETER")
-    private fun serialParams(ports: List<String>): List<ReaderParam> = emptyList()
+    /** Parâmetros seriais avançados; normalmente a biblioteca detecta e abre a porta automaticamente. */
+    private fun serialParams(ports: List<String>): List<ReaderParam> = listOf(
+        ReaderParam.connectTimeout(5_000),
+        text(SERIAL_PORT, "Forçar porta serial", "serial",
+            description = "Opcional. Vazio = detecta VID/PID 1/1; se necessário, testa as portas acessíveis com #ping/#pong.",
+            options = ports.map { ParamOption(it) }, advanced = true),
+        choice(SERIAL_BAUD, "Baud rate", "serial", BAUD_RATES.map { ParamOption(it.toString()) }, "115200",
+            "Velocidade da UART do X714.", advanced = true),
+        bool(SERIAL_CONFIGURE, "Configurar a porta (stty)", true, "serial",
+            "Tenta ajustar baud e modo raw antes de abrir a UART.", advanced = true),
+        int(COMMAND_INTERVAL_MS, "Intervalo entre comandos", "serial", 0, 1_000, "ms", 20,
+            "Pausa entre comandos de setup para respeitar o buffer serial.", advanced = true)
+    )
+
+    /** Opções de inventário aplicadas durante o setup, iguais para BLE e serial. */
+    private fun inventoryParams(): List<ReaderParam> = listOf(
+        int(RF_MODE, "RF mode", "inventory", 0, 255, default = 5,
+            description = "Modo de RF enviado como #rf_mode:N."),
+        bool(READ_TID, "Ler TID", true, "inventory",
+            "Ativa/desativa a leitura de TID (#read_tid)."),
+        int(Q_VALUE, "Q value", "inventory", 0, 15, default = 4,
+            description = "Valor Q do inventário."),
+        choice(INV_TARGET, "Target", "inventory", listOf(ParamOption("a"), ParamOption("b")), "a",
+            "Target Gen2 do inventário."),
+        int(SCAN_TIME, "Scan time", "inventory", 0, 255, "x100 ms", 0,
+            "Tempo de varredura; 0 mantém o padrão do leitor."),
+        text(INV_MASK, "Máscara do inventário", "inventory",
+            description = "Vazio = filtro desligado. Formato: memória;[endereço;]hex. Exemplo: epc;e280.",
+            pattern = "(?i)(?:epc|tid|user);(?:[0-9]+;)?[0-9a-f]+", advanced = true)
+    )
 
     /** Opções de conexão do X714: Bluetooth (NUS) e serial integrada. */
     val connectionOptions: List<ConnectionOption> = listOf(ConnectionOption.BLUETOOTH, ConnectionOption.SERIAL)
 
     /** Schema de parâmetros para a [option] (null = Bluetooth). */
     fun schema(option: ConnectionOption?, serialPorts: List<String> = emptyList()): List<ReaderParam> =
-        if (option?.id == ConnectionOption.SERIAL.id) serialParams(serialPorts)
-        else bleParams + commonParams()
+        if (option?.id == ConnectionOption.SERIAL.id) {
+            serialParams(serialPorts) + commonParams() + inventoryParams()
+        } else {
+            bleParams + commonParams() + inventoryParams()
+        }
 
     // ------------------------------------------------------------------------
     // Setup
@@ -117,14 +148,26 @@ object X714ConnectionParams {
     )
 
     /**
-     * Comandos enviados ao conectar, na ordem. Primeiro os [FIXED_COMMANDS]; `#setup_reader`
-     * (ou `#ping`, se [WAIT_SETUP_DONE] estiver desligado) é sempre o último.
+    * Comandos enviados ao conectar, na ordem: [FIXED_COMMANDS], parâmetros de inventário e
+    * `#setup_reader` (ou `#ping`, se [WAIT_SETUP_DONE] estiver desligado) por último.
      */
     fun setupCommands(values: ParamValues): List<String> {
         val out = ArrayList<String>()
 
         // Padrões fixos (não configuráveis): garantem o comportamento esperado pela biblioteca.
         out += FIXED_COMMANDS
+
+        out += "#rf_mode:${values.getInt(RF_MODE, 5).coerceIn(0, 255)}"
+        out += "#read_tid:${if (values.getBoolean(READ_TID, true)) "on" else "off"}"
+        out += "#q_value:${values.getInt(Q_VALUE, 4).coerceIn(0, 15)}"
+        out += "#inv_target:${values.getString(INV_TARGET)?.trim()?.lowercase()?.takeIf { it == "a" || it == "b" } ?: "a"}"
+        out += "#scan_time:${values.getInt(SCAN_TIME, 0).coerceIn(0, 255)}"
+        val mask = values.getString(INV_MASK)?.trim().orEmpty()
+        out += if (mask.isEmpty() || !Regex("(?i)(?:epc|tid|user);(?:[0-9]+;)?[0-9a-f]+").matches(mask)) {
+            "#inv_mask:off"
+        } else {
+            "#inv_mask:$mask"
+        }
 
         out += if (values.getBoolean(WAIT_SETUP_DONE, true)) "#setup_reader" else "#ping"
         return out

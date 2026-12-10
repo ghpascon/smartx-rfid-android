@@ -29,7 +29,21 @@ class X714Test {
             "#simple_send:off", "#always_send:on", "#keyboard:off", "#decode_gtin:off", "#start_reading:off",
             "#gpi_start:off", "#protected_inventory:off", "#hotspot:on", "#webhook:off", "#buzzer:on", "#prefix:"
         ).forEach { assertTrue("faltou $it em $cmds", it in cmds) }
+        listOf("#rf_mode:5", "#read_tid:on", "#q_value:4", "#inv_target:a", "#scan_time:0", "#inv_mask:off")
+            .forEach { assertTrue("faltou $it em $cmds", it in cmds) }
         assertEquals("#setup_reader", cmds.last())
+    }
+
+    @Test
+    fun `inventory params appear in BLE and serial schemas including advanced fields`() {
+        val expected = setOf("rf_mode", "read_tid", "q_value", "inv_target", "scan_time", "inv_mask")
+        for (option in listOf(ConnectionOption.BLUETOOTH, ConnectionOption.SERIAL)) {
+            val schema = X714ConnectionParams.schema(option)
+            assertTrue("$option: faltam opções RF", schema.map { it.key }.containsAll(expected))
+        }
+        val serial = X714ConnectionParams.schema(ConnectionOption.SERIAL)
+        assertTrue(serial.any { it.key == X714ConnectionParams.SERIAL_PORT && it.advanced })
+        assertTrue(serial.any { it.key == X714ConnectionParams.SETUP_TIMEOUT_MS && it.advanced })
     }
 
     @Test
@@ -50,14 +64,18 @@ class X714Test {
 
     @Test
     fun `setup is the fixed commands plus the final command`() {
+        val inventory = listOf("#rf_mode:5", "#read_tid:on", "#q_value:4", "#inv_target:a", "#scan_time:0", "#inv_mask:off")
         assertEquals(
-            X714ConnectionParams.FIXED_COMMANDS + "#setup_reader",
+            X714ConnectionParams.FIXED_COMMANDS + inventory + "#setup_reader",
             X714ConnectionParams.setupCommands(defaults())
         )
         assertEquals(
-            X714ConnectionParams.FIXED_COMMANDS + "#ping",
+            X714ConnectionParams.FIXED_COMMANDS + inventory + "#ping",
             X714ConnectionParams.setupCommands(defaults().withAll(mapOf("wait_setup_done" to false)))
         )
+        assertTrue("#inv_mask:epc;e280" in X714ConnectionParams.setupCommands(
+            defaults().withAll(mapOf("inv_mask" to "epc;e280", "rf_mode" to 3))
+        ))
     }
 
     @Test
@@ -90,6 +108,14 @@ class X714Test {
         assertTrue(reader.validateConnection(com.smartx.rfid.core.ConnectionRequest()).isNotEmpty()) // BLE sem endereço
         assertFalse(X714SerialTransport.isValidPortPath("/dev/../etc"))
         assertFalse(X714SerialTransport.isValidPortPath("/tmp/x"))
+    }
+
+    @Test
+    fun `automatic serial fallback selects only an unambiguous single port`() {
+        assertEquals("/dev/ttyUSB0", X714SerialTransport.chooseSinglePort(listOf("/dev/ttyUSB0")))
+        assertEquals("/dev/ttyUSB0", X714SerialTransport.chooseSinglePort(listOf("/dev/ttyUSB0", "/dev/ttyUSB0")))
+        assertEquals(null, X714SerialTransport.chooseSinglePort(emptyList()))
+        assertEquals(null, X714SerialTransport.chooseSinglePort(listOf("/dev/ttyUSB0", "/dev/ttyACM0")))
     }
 
     @Test

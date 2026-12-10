@@ -12,6 +12,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -397,16 +398,49 @@ internal class X714SerialTransport(
 
     override suspend fun open(timeoutMs: Long): Boolean = withContext(Dispatchers.IO) {
         closing = false
-        val auto = port?.takeIf { it.isNotBlank() } == null
-        val path = port?.takeIf { it.isNotBlank() } ?: findByUsbId()?.also {
-            log("Porta do X714 encontrada pelo USB (VID $X714_VID / PID $X714_PID): $it")
-        } ?: autodetect()?.also {
-            if (auto) log("AVISO: X714 (VID $X714_VID / PID $X714_PID) não encontrado pelo USB — usando $it")
+        val requestedPath = port?.takeIf { it.isNotBlank() }
+        val detectedUsbPorts = usbPortDiagnostics()
+        if (requestedPath == null) {
+            log(if (detectedUsbPorts.isEmpty()) {
+                "Nenhuma ttyACM/ttyUSB encontrada no sysfs; VID/PID USB não pode ser associado a uma porta serial."
+            } else {
+                "Identificação das portas USB seriais: ${detectedUsbPorts.joinToString(" | ")}"
+            })
+        }
+        val path = requestedPath ?: findByUsbId()?.also {
+            log("Porta identificada por USB VID=0x${X714_VID.toString(16)} PID=0x${X714_PID.toString(16)}: $it")
+        } ?: run {
+            log("USB VID=0x${X714_VID.toString(16)} PID=0x${X714_PID.toString(16)} não localizado; verificando portas seriais disponíveis...")
+            val ports = listPorts()
+            log("Portas seriais encontradas (${ports.size}): ${ports.joinToString().ifBlank { "nenhuma" }}")
+            ports.forEach { candidate ->
+                val f = File(candidate)
+                log("Porta $candidate: existe=${f.exists()}, leitura=${f.canRead()}, escrita=${f.canWrite()}")
+            }
+            val accessiblePorts = ports.filter { candidate ->
+                val f = File(candidate)
+                f.exists() && f.canRead() && f.canWrite()
+            }
+            log("Portas com acesso de leitura/escrita (${accessiblePorts.size}): ${accessiblePorts.joinToString().ifBlank { "nenhuma" }}")
+            chooseSinglePort(accessiblePorts)?.also {
+                log("Usando a única porta serial acessível: $it")
+            } ?: run {
+                if (accessiblePorts.size > 1) {
+                    log("Há várias portas acessíveis; identificando o X714 com #ping/#pong, sem enviar comandos de configuração...")
+                    probePortsForX714(accessiblePorts, baud, configure, timeoutMs, log)
+                } else if (accessiblePorts.isEmpty()) {
+                    log("ERRO: nenhuma porta serial acessível pelo app. Confira permissões/SELinux do dispositivo.")
+                    null
+                } else {
+                    null
+                }
+            }
         }
         if (path == null) {
-            log("ERRO: nenhuma porta serial encontrada (X714 VID $X714_VID / PID $X714_PID, ttyACM*/ttyUSB*). Informe 'serial_port'.")
+            log("ERRO: nenhuma porta serial selecionável. Confirme VID/PID, permissões e dispositivos em /dev.")
             return@withContext false
         }
+        if (requestedPath != null) log("Usando porta serial informada explicitamente: $path")
         if (!isValidPortPath(path)) {
             log("ERRO: caminho de porta inválido: $path (use /dev/<nome>)")
             return@withContext false
@@ -416,16 +450,23 @@ internal class X714SerialTransport(
             log("ERRO: porta $path não existe")
             return@withContext false
         }
+        log("Verificando acesso a $path (existe=${file.exists()}, leitura=${file.canRead()}, escrita=${file.canWrite()})")
         if (!file.canRead() || !file.canWrite()) {
             log("ERRO: sem permissão de leitura/escrita em $path")
             return@withContext false
         }
 
-        if (configure && !configurePort(path, timeoutMs)) {
-            log("AVISO: 'stty' falhou em $path — seguindo com a configuração atual da porta")
+        if (configure) {
+            log("Configurando $path: baud=$baud, modo raw...")
+            if (!configurePort(path, timeoutMs)) {
+                log("AVISO: 'stty' falhou em $path — seguindo com a configuração atual da porta")
+            } else {
+                log("Porta configurada com sucesso")
+            }
         }
 
         try {
+            log("Abrindo streams de leitura e escrita em $path...")
             input = FileInputStream(file)
             output = FileOutputStream(file)
         } catch (e: Exception) {
@@ -517,6 +558,7 @@ internal class X714SerialTransport(
         const val X714_VID = 1
         const val X714_PID = 1
         private const val POLL_MS = 15L
+        private const val PROBE_TIMEOUT_MS = 1_200L
         private val PORT_PATH = Regex("^/dev/[A-Za-z0-9_.\\-/]+$")
 
         /** Aceita só `/dev/...` sem `..`. */
@@ -533,23 +575,83 @@ internal class X714SerialTransport(
                 .orEmpty()
         }
 
+        /** Fallback automático intencionalmente seguro: só escolhe quando há exatamente uma porta. */
+        fun chooseSinglePort(ports: List<String>): String? = ports.distinct().singleOrNull()
+
+        /** Identifica uma porta ambígua sem alterar a configuração do dispositivo conectado. */
+        private suspend fun probePortsForX714(
+            ports: List<String>,
+            baud: Int,
+            configure: Boolean,
+            timeoutMs: Long,
+            log: (String) -> Unit
+        ): String? {
+            for (path in ports.distinct()) {
+                log("Testando protocolo X714 em $path (baud=$baud)...")
+                val pong = CompletableDeferred<Boolean>()
+                val assembler = X714LineAssembler()
+                val probe = X714SerialTransport(
+                    path, baud, configure, 0L,
+                    { msg -> log("probe $path: $msg") },
+                    { text ->
+                        if (assembler.feed(text).any { X714Protocol.normalize(it) == "#pong" }) {
+                            pong.complete(true)
+                        }
+                    },
+                    { reason -> log("probe $path: enlace encerrado ($reason)") }
+                )
+                try {
+                    if (!probe.open(timeoutMs.coerceIn(500L, 2_000L))) {
+                        log("Probe $path: não foi possível abrir a porta")
+                        continue
+                    }
+                    probe.write("#ping\n")
+                    val found = withTimeoutOrNull(PROBE_TIMEOUT_MS) { pong.await() } == true
+                    if (found) {
+                        log("X714 respondeu #pong em $path")
+                        return path
+                    }
+                    log("Sem #pong em $path após ${PROBE_TIMEOUT_MS}ms")
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    log("Probe $path falhou: ${e.message}")
+                } finally {
+                    probe.close()
+                }
+            }
+            log("Nenhuma porta respondeu como X714. Confira baud, ligação serial e permissões.")
+            return null
+        }
+
+            /** Diagnóstico dos IDs USB associados às portas seriais USB atualmente enumeradas. */
+            fun usbPortDiagnostics(): List<String> = usbSerialTtys().map { tty ->
+                val ids = usbIds(tty)
+                "/dev/${tty.name} VID=${ids?.first?.let { "0x${it.toString(16).padStart(4, '0')}" } ?: "indisponível"}" +
+                    " PID=${ids?.second?.let { "0x${it.toString(16).padStart(4, '0')}" } ?: "indisponível"}"
+            }
+
         /** Porta USB CDC do X714 (VID 1 / PID 1), lida do sysfs; null se não houver ou não for legível. */
         fun findByUsbId(vid: Int = X714_VID, pid: Int = X714_PID): String? {
+            return usbSerialTtys().firstOrNull { usbIds(it) == (vid to pid) }?.let { "/dev/${it.name}" }
+        }
+
+        private fun usbSerialTtys(): List<File> = File("/sys/class/tty").listFiles()
+            ?.filter { it.name.startsWith("ttyACM") || it.name.startsWith("ttyUSB") }
+            ?.sortedBy { it.name }
+            .orEmpty()
+
+        private fun usbIds(tty: File): Pair<Int, Int>? {
             fun hex(f: File): Int? = try {
                 f.takeIf { it.isFile }?.readText()?.trim()?.toIntOrNull(16)
             } catch (e: Exception) { null }
 
-            val ttys = File("/sys/class/tty").listFiles()
-                ?.filter { it.name.startsWith("ttyACM") || it.name.startsWith("ttyUSB") }
-                ?.sortedBy { it.name }
-                .orEmpty()
-            for (tty in ttys) {
-                var dir: File? = try { File(tty, "device").canonicalFile } catch (e: Exception) { null }
-                repeat(4) {
-                    val d = dir ?: return@repeat
-                    if (hex(File(d, "idVendor")) == vid && hex(File(d, "idProduct")) == pid) return "/dev/${tty.name}"
-                    dir = d.parentFile
-                }
+            var dir: File? = try { File(tty, "device").canonicalFile } catch (e: Exception) { null }
+            repeat(8) {
+                val d = dir ?: return@repeat
+                val vid = hex(File(d, "idVendor"))
+                val pid = hex(File(d, "idProduct"))
+                if (vid != null && pid != null) return vid to pid
+                dir = d.parentFile
             }
             return null
         }

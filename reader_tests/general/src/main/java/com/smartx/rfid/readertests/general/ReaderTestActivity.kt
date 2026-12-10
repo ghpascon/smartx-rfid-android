@@ -262,11 +262,17 @@ class ReaderTestActivity : Activity() {
         }
         if (manager.state.value.isConnecting) return log("Já conectando...")
         uiScope.launch {
+            log("Preparando conexão: leitor=${reader.readerId}, opção=${option?.id ?: "padrão"}.")
+            if (reader.readerId.equals("X714", ignoreCase = true) && option?.id == "serial") {
+                log("X714 serial: busca USB VID=0x0001/PID=0x0001; sem correspondência, escolhe a porta acessível única ou testa várias com #ping/#pong.")
+                log("UART interna não tem permissão runtime Android; acesso depende das permissões do dispositivo e do SELinux.")
+            }
             log("Conectando em ${reader.displayName} [${reader.readerId}]" +
                 (option?.let { " via ${it.label}" } ?: "") + (address?.let { " ($it)" } ?: "") + "...")
             val sent = connInputs.values()
             log("Parâmetros enviados (${sent.size}): " + sent.keys.joinToString().ifEmpty { "nenhum (padrões do leitor)" })
             val request = ConnectionRequest(option, address).withParams(sent)
+            log("Aguardando resultado; detalhes de seleção da porta, permissões e setup serão listados abaixo.")
             val ok = manager.connect(reader, request)
             log(if (ok) "CONECTADO em ${reader.displayName}" else "FALHA: ${manager.state.value.lastError}")
         }
@@ -364,6 +370,14 @@ class ReaderTestActivity : Activity() {
     private fun renderConnectionParams() {
         val reader = selectedReader ?: return
         renderParams(paramsBox, reader.connectionParams(selectedOption), connInputs, showAdvanced)
+        if (reader.readerId.equals("X714", ignoreCase = true) && selectedOption?.id == "serial") {
+            paramsBox.addView(TextView(this).apply {
+                text = "Serial automática: identifica USB VID=0x0001/PID=0x0001; sem correspondência, usa a porta acessível única ou testa várias com #ping/#pong. UART interna depende das permissões do sistema/SELinux, não de permissão runtime Android."
+                textSize = 11f
+                setTextColor(COLOR_MUTED)
+                setPadding(dp(2), dp(3), dp(2), dp(6))
+            }, 0)
+        }
     }
 
     /** Campo vazio (ou "(padrão)") não é enviado: vale o padrão do leitor. */

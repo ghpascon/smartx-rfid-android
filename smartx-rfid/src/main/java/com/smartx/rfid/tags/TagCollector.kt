@@ -30,6 +30,8 @@ class TagCollector(
 
     companion object {
         const val DEFAULT_REFRESH_MS = 200L
+        private const val EPC_96_HEX_LENGTH = 24
+        private const val TID_PREFIX = "E280"
     }
 
     /** Filtro atual. Pode ser trocado a qualquer momento; vale para as próximas leituras. */
@@ -105,17 +107,28 @@ class TagCollector(
         if (epc.isEmpty()) return null
         val tid = compact(tag.tid)
 
+        // EPC de 96 bits = 24 dígitos hex. Se passar disso e o excedente começar com o prefixo de
+        // TID Gen2 (E280), é um TID anexado ao EPC por algum SDK: ignora o excedente.
+        val epcWithoutAppendedTid = if (
+            epc.length > EPC_96_HEX_LENGTH && epc.all(::isHexDigit) &&
+            epc.startsWith(TID_PREFIX, startIndex = EPC_96_HEX_LENGTH)
+        ) {
+            epc.take(EPC_96_HEX_LENGTH)
+        } else {
+            epc
+        }
+
         // Alguns SDKs reportam EPC+TID no campo EPC mesmo enviando o TID separadamente.
         // Só removemos o sufixo quando ambos são hexadecimais e o EPC restante tem tamanho
         // válido em palavras Gen2 (4 dígitos hex por palavra), evitando cortes heurísticos.
-        val cleanEpc = if (
+        val cleanEpc = if (tid.isEmpty()) epcWithoutAppendedTid else if (
             tid.isNotEmpty() && epc.length > tid.length &&
             epc.all(::isHexDigit) && tid.all(::isHexDigit) &&
             epc.endsWith(tid) && (epc.length - tid.length) % 4 == 0
         ) {
             epc.dropLast(tid.length)
         } else {
-            epc
+            epcWithoutAppendedTid
         }
 
         return tag.copy(epc = cleanEpc, tid = tid)

@@ -3,6 +3,7 @@ package com.smartx.rfid.devices.zebra
 import com.smartx.rfid.core.ConnectionOption
 import com.smartx.rfid.core.ConnectionRequest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ZebraReaderTest {
@@ -36,5 +37,13 @@ class ZebraReaderTest {
         reader.prepareConnection(ConnectionRequest(reader.connectionOptions.last(), mac))
         assertEquals(ZebraReader.TransportMode.BLUETOOTH, reader.transportMode)
         assertEquals(mac, reader.targetMacAddress)
+    }
+
+    @Test
+    fun `TID access requests six words and normalizes SDK data`() {
+        assertEquals(6, ZebraReader.TID_WORD_COUNT)
+        assertEquals("E280116060000205", normalizeTidData("e280 1160 6000 0205"))
+        assertEquals("", normalizeTidData(null))
+        assertTrue(normalizeTidData("E280116060000205").isNotBlank())
     }
 }

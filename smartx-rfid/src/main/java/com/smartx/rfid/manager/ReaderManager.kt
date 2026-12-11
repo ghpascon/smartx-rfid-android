@@ -168,7 +168,7 @@ class ReaderManager(
 
         reader.prepareConnection(request)
         reader.logSink = { msg -> log(msg) }
-        reader.setTriggerEventListener { pressed -> publishTriggerEvent(reader, pressed) }
+        reader.setTriggerEventListener { pressed -> handleSdkTrigger(reader, pressed) }
 
         var ok = false
         try {
@@ -383,6 +383,16 @@ class ReaderManager(
 
     private fun publishTriggerEvent(reader: IRfidReader, pressed: Boolean) {
         _triggerEvents.tryEmit(ReaderTriggerEvent(reader.readerId, pressed))
+    }
+
+    /** Processa callback originado pelo SDK do leitor e mantém sincronizado o estado público. */
+    private fun handleSdkTrigger(reader: IRfidReader, pressed: Boolean) {
+        if (activeReader !== reader) return
+        publishTriggerEvent(reader, pressed)
+        if (pressed) reader.onTriggerPressed() else reader.onTriggerReleased()
+        _state.update { state ->
+            if (state.activeReader !== reader) state else state.copy(isInventorying = reader.isInventorying())
+        }
     }
 
     private fun observe(reader: IRfidReader) {

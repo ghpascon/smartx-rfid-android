@@ -59,11 +59,33 @@ class TagCollectorTest {
     }
 
     @Test
-    fun `does not split when tid is not an exact hexadecimal suffix`() = runTest {
+    fun `ignores data after 24 chars when it starts with E280 even if tid differs or is blank`() = runTest {
         val collector = TagCollector(backgroundScope)
-        val epc = "3FB400000000000000000001E28011B0200067DB890B03E3"
+        val epc = "3FB400000000000000000001"
+        val appended = "${epc}E28011B0200067DB890B03E3"
 
-        assertTrue(collector.add(RfidTag(epc = epc, tid = "E28011B0200067DB890B03E2")))
+        assertTrue(collector.add(RfidTag(epc = appended, tid = "E28011B0200067DB890B03E2")))
+        assertTrue(collector.add(RfidTag(epc = appended.lowercase())))
+        val saved = collector.snapshot().single()
+        assertEquals(epc, saved.epc)
+        assertEquals(2, saved.readCount)
+    }
+
+    @Test
+    fun `keeps long epc when data after 24 chars is not a tid prefix`() = runTest {
+        val collector = TagCollector(backgroundScope)
+        val epc = "3FB400000000000000000001AABBCCDD"
+
+        assertTrue(collector.add(RfidTag(epc = epc)))
+        assertEquals(epc, collector.snapshot().single().epc)
+    }
+
+    @Test
+    fun `keeps exactly 24 char epc that itself starts with E280`() = runTest {
+        val collector = TagCollector(backgroundScope)
+        val epc = "E28011B0200067DB890B03E3"
+
+        assertTrue(collector.add(RfidTag(epc = epc)))
         assertEquals(epc, collector.snapshot().single().epc)
     }
 

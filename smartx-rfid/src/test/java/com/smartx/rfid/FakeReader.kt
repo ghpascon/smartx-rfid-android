@@ -59,8 +59,14 @@ class FakeReader(
     fun emit(tag: RfidTag) = _tags.tryEmit(tag)
 
     fun emitTrigger(pressed: Boolean) {
-        triggerEventListener?.invoke(pressed)
-        if (pressed) onTriggerPressed() else onTriggerReleased()
+        val listener = triggerEventListener
+        if (listener != null) {
+            listener.invoke(pressed)
+        } else if (pressed) {
+            onTriggerPressed()
+        } else {
+            onTriggerReleased()
+        }
     }
 
     override suspend fun connect(context: Context): Boolean {

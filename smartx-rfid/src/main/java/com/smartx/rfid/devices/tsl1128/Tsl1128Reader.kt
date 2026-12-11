@@ -162,12 +162,12 @@ class Tsl1128Reader : IRfidReader {
         setSwitchStateReceivedDelegate(ISwitchStateReceivedDelegate { state ->
             when {
                 state != SwitchState.OFF && !continuousScanEnabled -> {
-                    triggerEventListener?.invoke(true)
-                    startInventory()
+                    val listener = triggerEventListener
+                    if (listener != null) listener.invoke(true) else startInventory()
                 }
                 state == SwitchState.OFF && continuousScanEnabled -> {
-                    triggerEventListener?.invoke(false)
-                    stopInventory()
+                    val listener = triggerEventListener
+                    if (listener != null) listener.invoke(false) else stopInventory()
                 }
             }
         })

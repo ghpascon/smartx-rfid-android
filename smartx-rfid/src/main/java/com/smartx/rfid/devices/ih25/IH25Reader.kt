@@ -127,8 +127,14 @@ class IH25Reader : IRfidReader {
         }
 
         override fun onRfidTriggered(pressed: Boolean) {
-            triggerEventListener?.invoke(pressed)
-            if (pressed) onTriggerPressed() else onTriggerReleased()
+            val listener = triggerEventListener
+            if (listener != null) {
+                listener.invoke(pressed)
+            } else if (pressed) {
+                onTriggerPressed()
+            } else {
+                onTriggerReleased()
+            }
         }
 
         override fun onTriggerModeSwitched(mode: TriggerMode) {

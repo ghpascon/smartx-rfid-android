@@ -148,7 +148,9 @@ class ReaderManagerTest {
         val events = async { manager.triggerEvents.take(2).toList() }
         runCurrent()
         reader.emitTrigger(true)
+        assertTrue("trigger press updates manager inventory state", manager.state.value.isInventorying)
         reader.emitTrigger(false)
+        assertFalse("trigger release updates manager inventory state", manager.state.value.isInventorying)
 
         assertEquals(
             listOf(ReaderTriggerEvent("FAKE", true, 0L), ReaderTriggerEvent("FAKE", false, 0L)),

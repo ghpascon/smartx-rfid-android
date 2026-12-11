@@ -51,6 +51,9 @@ class ZebraReader : IRfidReader {
 
         /** Parâmetro de conexão: receber eventos do gatilho físico. */
         const val PARAM_HANDHELD_EVENTS = "handheld_trigger_events"
+
+        /** TID padrão de 96 bits: 6 palavras de 16 bits no banco Gen2. */
+        internal const val TID_WORD_COUNT = 6
     }
 
     override val readerId: String = "ZEBRA"
@@ -130,6 +133,8 @@ class ZebraReader : IRfidReader {
     /** true se o inventário em andamento foi iniciado por performSequence (EPC+TID). */
     @Volatile private var sequenceInventory = false
 
+    @Volatile private var missingTidWarningLogged = false
+
     /**
      * Configura o leitor para ler EPC+TID no mesmo inventário: a operação de leitura do banco TID
      * entra na sequência de acesso e roda para cada tag inventariada. Sem [enable], limpa a sequência.
@@ -143,7 +148,8 @@ class ZebraReader : IRfidReader {
                 op.setAccessOperationCode(ACCESS_OPERATION_CODE.ACCESS_OPERATION_READ)
                 op.ReadAccessParams.setMemoryBank(MEMORY_BANK.MEMORY_BANK_TID)
                 op.ReadAccessParams.setOffset(0)
-                op.ReadAccessParams.setCount(0) // 0 = banco TID inteiro
+                // Count=0 é interpretado como leitura vazia por alguns firmwares/API3.
+                op.ReadAccessParams.setCount(TID_WORD_COUNT)
                 seq.add(op)
             }
             true
@@ -179,11 +185,14 @@ class ZebraReader : IRfidReader {
                             Log.w(TAG, "Low RSSI for $epc: $rssiNum dBm — tag translation may fail at low power")
                         }
 
-                        // Modo EPC+TID: o TID chega na mesma leitura (sequência de acesso). Sem TID, a tag
-                        // é descartada. Se o leitor não suporta a sequência, cai para EPC.
+                        // Modo EPC+TID: tenta obter o TID pela sequência de acesso. Se o SDK não o
+                        // devolver, preserva o EPC na lista para não perder uma leitura válida.
                         val mode = inventoryMode
                         val tid = if (mode.readsTid) extractTid(t) else ""
-                        if (mode.readsTid && tidSequenceReady && !mode.accepts(tid)) continue
+                        if (mode.readsTid && !mode.accepts(tid) && !missingTidWarningLogged) {
+                            missingTidWarningLogged = true
+                            logConnection("A sequência Zebra está ativa, mas o SDK não retornou o banco TID; mantendo o EPC com TID vazio. Verifique a operação de acesso e o suporte da tag.")
+                        }
 
                         Log.d(TAG, "Tag read: epc=$epc tid=$tid rssi=$rssiStr")
 
@@ -217,8 +226,14 @@ class ZebraReader : IRfidReader {
                             val hh = t.HandheldTriggerEventData
                             if (hh != null) {
                                 val pressed = hh.getHandheldEvent() == com.zebra.rfid.api3.HANDHELD_TRIGGER_EVENT_TYPE.HANDHELD_TRIGGER_PRESSED
-                                triggerEventListener?.invoke(pressed)
-                                if (pressed) onTriggerPressed() else onTriggerReleased()
+                                val listener = triggerEventListener
+                                if (listener != null) {
+                                    listener.invoke(pressed)
+                                } else if (pressed) {
+                                    onTriggerPressed()
+                                } else {
+                                    onTriggerReleased()
+                                }
                             }
                         }
                     } catch (_: Exception) {}
@@ -458,13 +473,11 @@ class ZebraReader : IRfidReader {
     /** TID da leitura: dado do banco TID da operação de leitura ou, se houver, o campo TID da tag. */
     private fun extractTid(t: TagData): String {
         val fromRead = try {
-            if (t.getOpCode() == ACCESS_OPERATION_CODE.ACCESS_OPERATION_READ &&
-                t.getOpStatus() == ACCESS_OPERATION_STATUS.ACCESS_SUCCESS
-            ) t.getMemoryBankData() else null
+            t.getMemoryBankData()
         } catch (_: Exception) { null }
         val raw = fromRead?.takeIf { it.isNotBlank() }
             ?: try { t.getTID() } catch (_: Exception) { null }
-        return raw?.replace(" ", "")?.uppercase().orEmpty()
+        return normalizeTidData(raw)
     }
 
     /**
@@ -631,3 +644,6 @@ class ZebraReader : IRfidReader {
         return true
     }
 }
+
+internal fun normalizeTidData(raw: String?): String =
+    raw?.filterNot(Char::isWhitespace)?.uppercase().orEmpty()

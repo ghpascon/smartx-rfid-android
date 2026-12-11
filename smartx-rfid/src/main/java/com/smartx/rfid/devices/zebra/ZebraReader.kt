@@ -1,6 +1,7 @@
 package com.smartx.rfid.devices.zebra
 
 import android.content.Context
+import android.hardware.usb.UsbManager
 import android.util.Log
 import com.smartx.rfid.core.*
 import kotlinx.coroutines.CoroutineScope
@@ -32,14 +33,16 @@ import com.zebra.rfid.api3.OperationFailureException
     
 
 /**
- * Adaptador para leitores Zebra (API3). Suporta transporte Bluetooth/ZIOTC/etc.
+ * Adaptador para leitores Zebra (API3): RFD40 por USB host ou Bluetooth clássico pareado,
+ * e serviço RFID integrado em handhelds Zebra compatíveis.
  * Este adaptador segue a interface `IRfidReader` do app.
  */
 class ZebraReader : IRfidReader {
 
     enum class TransportMode {
-        BLUETOOTH,
-        SERIAL
+        INTEGRATED,
+        USB,
+        BLUETOOTH
     }
 
     companion object {
@@ -52,22 +55,32 @@ class ZebraReader : IRfidReader {
 
     override val readerId: String = "ZEBRA"
     override val displayName: String = "Zebra RFID"
-    override val isBle: Boolean = true
+    override val isBle: Boolean = false
 
-    /** Zebra exige escolha explícita do transporte (Bluetooth/Serial): sem auto-reconexão. */
+    @Volatile private var triggerEventListener: ((Boolean) -> Unit)? = null
+
+    override fun setTriggerEventListener(listener: ((pressed: Boolean) -> Unit)?) {
+        triggerEventListener = listener
+    }
+
+    /** Zebra exige escolha explícita do transporte (USB, integrado ou Bluetooth): sem auto-reconexão. */
     override val capabilities = ReaderCapabilities(supportsAutoReconnect = false)
 
     override val connectionOptions: List<ConnectionOption> =
-        listOf(ConnectionOption.BLUETOOTH, ConnectionOption.SERIAL)
+        listOf(
+            ConnectionOption.USB,
+            ConnectionOption.INTEGRATED,
+            // API3 Bluetooth uses Android's bonded-device list (classic BT), not a direct BLE GATT link.
+            ConnectionOption(ConnectionOption.BLUETOOTH.id, "Bluetooth (pareado)", requiresDevice = true)
+        )
 
     override fun prepareConnection(request: ConnectionRequest) {
-        if (request.option?.id == ConnectionOption.SERIAL.id) {
-            transportMode = TransportMode.SERIAL
-            targetMacAddress = null
-        } else {
-            transportMode = TransportMode.BLUETOOTH
-            targetMacAddress = request.address
+        transportMode = when (request.option?.id) {
+            ConnectionOption.INTEGRATED.id -> TransportMode.INTEGRATED
+            ConnectionOption.BLUETOOTH.id -> TransportMode.BLUETOOTH
+            else -> TransportMode.USB
         }
+        targetMacAddress = request.address
         val params = resolveConnectionParams(request)
         uniqueTagReport = params.getBoolean(PARAM_UNIQUE_TAG_REPORT, false)
         handheldTriggerEvents = params.getBoolean(PARAM_HANDHELD_EVENTS, true)
@@ -91,9 +104,9 @@ class ZebraReader : IRfidReader {
 
     private val TAG = "ZebraReader"
 
-    // MAC / host ou identificador selecionado pelo usuário (BleScanDialog passa o address)
+    // Mantido pelo contrato IRfidReader; Zebra neste adapter não usa endereço BLE.
     override var targetMacAddress: String? = null
-    var transportMode: TransportMode = TransportMode.BLUETOOTH
+    var transportMode: TransportMode = TransportMode.USB
 
     private val _connectionState = MutableStateFlow(ReaderConnectionState.DISCONNECTED)
     override val connectionState = _connectionState.asStateFlow()
@@ -147,17 +160,18 @@ class ZebraReader : IRfidReader {
 
                 for (t in tags) {
                     try {
-                        val epc = try { t.getTagID() } catch (ex: Exception) {
+                        val rawEpc = try { t.getTagID() } catch (ex: Exception) {
                             Log.e(TAG, "Tag.getTagID() threw", ex)
                             null
                         }
-                        if (epc.isNullOrBlank()) {
+                        if (rawEpc.isNullOrBlank()) {
                             val opCode = try { t.getOpCode().toString() } catch (_: Exception) { "?" }
                             val opStatus = try { t.getOpStatus().toString() } catch (_: Exception) { "?" }
                             val mem = try { t.getMemoryBankData() ?: "" } catch (_: Exception) { "" }
                             Log.w(TAG, "Tag missing TagID (possible translation error). opCode=$opCode opStatus=$opStatus memBankData=${mem.take(80)}")
                             continue
                         }
+                        val epc = normalizeEpc(rawEpc, try { t.getPC() } catch (_: Exception) { 0 })
 
                         val rssiStr = try { t.getPeakRSSI().toString() } catch (ex: Exception) { Log.e(TAG, "getPeakRSSI() threw for $epc", ex); "" }
                         val rssiNum = rssiStr.toDoubleOrNull()
@@ -203,6 +217,7 @@ class ZebraReader : IRfidReader {
                             val hh = t.HandheldTriggerEventData
                             if (hh != null) {
                                 val pressed = hh.getHandheldEvent() == com.zebra.rfid.api3.HANDHELD_TRIGGER_EVENT_TYPE.HANDHELD_TRIGGER_PRESSED
+                                triggerEventListener?.invoke(pressed)
                                 if (pressed) onTriggerPressed() else onTriggerReleased()
                             }
                         }
@@ -217,42 +232,99 @@ class ZebraReader : IRfidReader {
     override suspend fun connect(context: Context): Boolean = withContext(Dispatchers.IO) {
         _connectionState.value = ReaderConnectionState.CONNECTING
         try {
-            val transport = if (transportMode == TransportMode.SERIAL) {
-                ENUM_TRANSPORT.SERVICE_SERIAL
-            } else {
-                ENUM_TRANSPORT.BLUETOOTH
+            releaseSdkObjects()
+            val transport = when (transportMode) {
+                TransportMode.INTEGRATED -> ENUM_TRANSPORT.SERVICE_SERIAL
+                TransportMode.USB -> ENUM_TRANSPORT.SERVICE_USB
+                TransportMode.BLUETOOTH -> ENUM_TRANSPORT.BLUETOOTH
+            }
+
+            logConnection("Procurando leitor Zebra via $transport...")
+            val usbManager = context.applicationContext.getSystemService(Context.USB_SERVICE) as? UsbManager
+            if (transportMode == TransportMode.USB) {
+                val usbDevices = usbManager?.deviceList?.values.orEmpty()
+                logConnection("USB host do Android: ${usbDevices.size} dispositivo(s) enumerado(s)." +
+                    usbDevices.joinToString(prefix = if (usbDevices.isEmpty()) "" else " ") {
+                        "${it.deviceName} VID=%04X PID=%04X".format(it.vendorId, it.productId)
+                    })
+            }
+            if (transportMode == TransportMode.BLUETOOTH) {
+                logConnection("API3 Bluetooth lista leitores Zebra já pareados no Android; endereço solicitado=${targetMacAddress ?: "automático"}.")
             }
 
             readers = Readers(context.applicationContext, transport)
             availableDevices = readers?.GetAvailableRFIDReaderList()
             if (availableDevices.isNullOrEmpty()) {
-                Log.w(TAG, "Nenhum Zebra encontrado para transporte=$transport")
+                val msg = when {
+                    transportMode == TransportMode.USB && usbManager?.deviceList.isNullOrEmpty() ->
+                        "Android não enumerou nenhum dispositivo USB host. O RFD40 está conectado ao computador; para este app, conecte-o diretamente ao USB host do TC21."
+                    transportMode == TransportMode.INTEGRATED ->
+                        "SDK Zebra não encontrou leitor integrado via $transport. Esse modo requer handheld Zebra e serviço RFID/API3 compatíveis."
+                    transportMode == TransportMode.BLUETOOTH ->
+                        "SDK Zebra não encontrou leitor RFD40 pareado. Emparelhe o leitor nas configurações Bluetooth do Android e tente novamente."
+                    else -> "SDK Zebra não encontrou leitor via $transport."
+                }
+                logConnection(msg)
+                Log.w(TAG, msg)
+                releaseSdkObjects()
                 _connectionState.value = ReaderConnectionState.ERROR
                 return@withContext false
             }
 
-            // Find by name/address if provided
-            if (transportMode == TransportMode.BLUETOOTH && !targetMacAddress.isNullOrBlank() && !availableDevices.isNullOrEmpty()) {
-                for (d in availableDevices!!) {
-                    if (d.getName() != null && d.getName().contains(targetMacAddress!!, ignoreCase = true)) {
-                        readerDevice = d
-                        break
+            availableDevices.orEmpty().forEachIndexed { index, device ->
+                logConnection("Candidato[$index]: name=${device.getName()}, address=${device.getAddress()}, " +
+                    "serial=${device.getSerialNumber()}, model=${device.getModelNumber()}, transport=${device.getTransport()}")
+            }
+
+            val candidates = availableDevices.orEmpty()
+            readerDevice = when (transportMode) {
+                // Never fall back to another transport or an arbitrary reader.
+                TransportMode.INTEGRATED -> candidates.filter {
+                    it.getTransport().equals("SERVICE_SERIAL", ignoreCase = true)
+                }.singleOrNull()
+                TransportMode.USB -> candidates.filter {
+                    it.getTransport().equals("SERVICE_USB", ignoreCase = true)
+                }.singleOrNull()
+                TransportMode.BLUETOOTH -> {
+                    val bluetoothCandidates = candidates.filter {
+                        it.getTransport().equals("BLUETOOTH", ignoreCase = true)
+                    }
+                    val requestedAddress = targetMacAddress?.normalizeBluetoothAddress()
+                    if (requestedAddress.isNullOrBlank()) {
+                        bluetoothCandidates.singleOrNull()
+                    } else {
+                        // API3 2.0.5.275 stores the paired BT address in serialNumber; address may be null.
+                        bluetoothCandidates.firstOrNull {
+                            it.getAddress().orEmpty().normalizeBluetoothAddress() == requestedAddress ||
+                                it.getSerialNumber().orEmpty().normalizeBluetoothAddress() == requestedAddress
+                        }
                     }
                 }
             }
 
-            // fallback: pick first available
-            if (readerDevice == null && !availableDevices.isNullOrEmpty()) {
-                readerDevice = availableDevices!![0]
-            }
-
             if (readerDevice == null) {
+                val msg = when {
+                    candidates.size > 1 ->
+                        "O SDK listou ${candidates.size} leitor(es), mas nenhum único candidato corresponde a $transport; conexão cancelada para evitar dispositivo errado."
+                    transportMode == TransportMode.INTEGRATED ->
+                        "Não foi encontrado leitor integrado via $transport; confirme se o handheld tem serviço Zebra RFID habilitado."
+                    transportMode == TransportMode.BLUETOOTH && candidates.isNotEmpty() ->
+                        "API3 encontrou ${candidates.size} leitor(es) pareado(s), mas nenhum corresponde ao endereço $targetMacAddress. Confira o pareamento do RFD40 e tente novamente."
+                    transportMode == TransportMode.BLUETOOTH ->
+                        "Nenhum RFD40 compatível foi encontrado entre os dispositivos pareados; emparelhe-o nas configurações Bluetooth do Android."
+                    else -> "Não foi possível selecionar um leitor USB via $transport."
+                }
+                logConnection(msg)
+                Log.w(TAG, msg)
+                releaseSdkObjects()
                 _connectionState.value = ReaderConnectionState.ERROR
                 return@withContext false
             }
 
             rfidReader = readerDevice?.getRFIDReader()
             if (rfidReader == null) {
+                logConnection("O SDK encontrou ${readerDevice?.getName()}, mas não criou a instância RFIDReader.")
+                releaseSdkObjects()
                 _connectionState.value = ReaderConnectionState.ERROR
                 return@withContext false
             }
@@ -260,11 +332,14 @@ class ZebraReader : IRfidReader {
             // connect
             if (!rfidReader!!.isConnected) {
                 try {
+                    logConnection("Conectando em ${readerDevice?.getName()} via ${readerDevice?.getTransport()}...")
                     rfidReader!!.connect()
                 } catch (ie: InvalidUsageException) {
                     Log.e(TAG, "InvalidUsageException connect", ie)
+                    logConnection("SDK Zebra rejeitou a conexão: ${ie.message}")
                 } catch (of: OperationFailureException) {
                     Log.e(TAG, "OperationFailureException connect", of)
+                    logConnection("Falha na conexão Zebra: ${of.message}")
                 }
             }
 
@@ -285,26 +360,40 @@ class ZebraReader : IRfidReader {
                     Log.e(TAG, "Failed to read reader capabilities on connect", ex)
                 }
                 _connectionState.value = ReaderConnectionState.CONNECTED
+                logConnection("Conectado ao leitor Zebra ${readerDevice?.getName()} via $transport.")
                 return@withContext true
             }
         } catch (e: Exception) {
             Log.e(TAG, "Zebra connect error", e)
+            logConnection("Erro ao conectar Zebra: ${e.javaClass.simpleName}: ${e.message}")
         }
+        releaseSdkObjects()
         _connectionState.value = ReaderConnectionState.ERROR
         false
+    }
+
+    private fun String.normalizeBluetoothAddress(): String = filter { it.isLetterOrDigit() }.uppercase()
+
+    private fun logConnection(message: String) {
+        Log.i(TAG, message)
+        runCatching { logSink?.invoke(message) }
+    }
+
+    /** Dispose retained SDK state before retries and after unsuccessful connection attempts. */
+    private fun releaseSdkObjects() {
+        try { rfidReader?.Events?.removeEventsListener(eventsListener) } catch (_: Exception) {}
+        try { if (rfidReader?.isConnected == true) rfidReader?.disconnect() } catch (_: Exception) {}
+        try { readers?.Dispose() } catch (_: Exception) {}
+        rfidReader = null
+        readerDevice = null
+        availableDevices = null
+        readers = null
     }
 
     override suspend fun disconnect() {
         withContext(Dispatchers.IO) {
             try {
-                if (rfidReader != null) {
-                    try { rfidReader!!.Events.removeEventsListener(eventsListener) } catch (_: Exception) {}
-                    try { rfidReader!!.disconnect() } catch (_: Exception) {}
-                }
-                try { readers?.Dispose() } catch (_: Exception) {}
-                rfidReader = null
-                readerDevice = null
-                readers = null
+                releaseSdkObjects()
                 _connectionState.value = ReaderConnectionState.DISCONNECTED
             } catch (e: Exception) {
                 Log.e(TAG, "Zebra disconnect error", e)
@@ -377,6 +466,26 @@ class ZebraReader : IRfidReader {
             ?: try { t.getTID() } catch (_: Exception) { null }
         return raw?.replace(" ", "")?.uppercase().orEmpty()
     }
+
+    /**
+     * The Gen2 PC word-count field (bits 15..11) defines the EPC length. Some API3
+     * firmware/SDK combinations append access-operation data to getTagID(); use PC
+     * as the authoritative boundary rather than allowing that suffix into the tag list.
+     */
+    private fun normalizeEpc(raw: String, pc: Int): String {
+        val compact = raw.filterNot { it.isWhitespace() }.uppercase()
+        val epcWords = (pc ushr 11) and 0x1F
+        val expectedHexLength = epcWords * 4
+        if (
+            expectedHexLength >= 4 && compact.length > expectedHexLength &&
+            compact.length % 2 == 0 && compact.all { it in '0'..'9' || it in 'A'..'F' }
+        ) {
+            Log.w(TAG, "TagID length=${compact.length} differs from PC EPC length=$expectedHexLength; trimming appended data")
+            return compact.take(expectedHexLength)
+        }
+        return compact
+    }
+
     override suspend fun applyConfig(config: ReaderConfig): Boolean = withContext(Dispatchers.IO) {
         try {
             // Zebra uses transmit power index; map dBm to nearest index

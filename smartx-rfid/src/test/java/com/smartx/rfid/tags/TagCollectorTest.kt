@@ -44,6 +44,41 @@ class TagCollectorTest {
     }
 
     @Test
+    fun `splits appended tid from epc and deduplicates corrected readings`() = runTest {
+        val collector = TagCollector(backgroundScope)
+        val epc = "3FB400000000000000000001"
+        val tid = "E28011B0200067DB890B03E3"
+
+        assertTrue(collector.add(RfidTag(epc = "${epc.lowercase()}$tid", tid = tid)))
+        assertTrue(collector.add(RfidTag(epc = epc, tid = tid)))
+
+        val saved = collector.snapshot().single()
+        assertEquals(epc, saved.epc)
+        assertEquals(tid, saved.tid)
+        assertEquals(2, saved.readCount)
+    }
+
+    @Test
+    fun `does not split when tid is not an exact hexadecimal suffix`() = runTest {
+        val collector = TagCollector(backgroundScope)
+        val epc = "3FB400000000000000000001E28011B0200067DB890B03E3"
+
+        assertTrue(collector.add(RfidTag(epc = epc, tid = "E28011B0200067DB890B03E2")))
+        assertEquals(epc, collector.snapshot().single().epc)
+    }
+
+    @Test
+    fun `drops blank epc and canonicalizes whitespace and case before filtering`() = runTest {
+        val collector = TagCollector(backgroundScope)
+        collector.filter = TagFilter(prefixes = listOf("3FB4"))
+
+        assertFalse(collector.add(RfidTag(epc = "   ")))
+        assertTrue(collector.add(RfidTag(epc = " 3fb4 0000 ", tid = " e280 11 ")))
+        assertEquals("3FB40000", collector.snapshot().single().epc)
+        assertEquals("E28011", collector.snapshot().single().tid)
+    }
+
+    @Test
     fun `filter rejects by prefix and rssi`() = runTest {
         val collector = TagCollector(backgroundScope)
         collector.filter = TagFilter(prefixes = listOf("e2"), minRssi = -70)

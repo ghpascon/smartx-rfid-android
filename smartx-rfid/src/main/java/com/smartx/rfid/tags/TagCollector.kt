@@ -73,26 +73,55 @@ class TagCollector(
      * Tags repetidas incrementam `readCount` e atualizam RSSI/timestamp.
      */
     fun add(tag: RfidTag): Boolean {
-        if (!filter.accepts(tag)) return false
+        val normalized = normalize(tag) ?: return false
+        if (!filter.accepts(normalized)) return false
         synchronized(lock) {
-            val existing = map[tag.epc]
-            map[tag.epc] = if (existing == null) {
-                tag
+            val existing = map[normalized.epc]
+            map[normalized.epc] = if (existing == null) {
+                normalized
             } else {
                 existing.copy(
                     readCount = existing.readCount + 1,
-                    rssi = tag.rssi,
-                    tid = tag.tid.ifBlank { existing.tid },
-                    user = tag.user.ifBlank { existing.user },
-                    antenna = tag.antenna,
-                    timestamp = tag.timestamp
+                    rssi = normalized.rssi,
+                    tid = normalized.tid.ifBlank { existing.tid },
+                    user = normalized.user.ifBlank { existing.user },
+                    antenna = normalized.antenna,
+                    timestamp = normalized.timestamp
                 )
             }
             dirty = true
         }
-        _events.tryEmit(tag)
+        _events.tryEmit(normalized)
         return true
     }
+
+    /** Canonicaliza campos e corrige EPCs que chegaram com o TID anexado ao final. */
+    private fun normalize(tag: RfidTag): RfidTag? {
+        fun compact(value: String): String = value.trim()
+            .filterNot { it.isWhitespace() }
+            .uppercase()
+
+        val epc = compact(tag.epc)
+        if (epc.isEmpty()) return null
+        val tid = compact(tag.tid)
+
+        // Alguns SDKs reportam EPC+TID no campo EPC mesmo enviando o TID separadamente.
+        // Só removemos o sufixo quando ambos são hexadecimais e o EPC restante tem tamanho
+        // válido em palavras Gen2 (4 dígitos hex por palavra), evitando cortes heurísticos.
+        val cleanEpc = if (
+            tid.isNotEmpty() && epc.length > tid.length &&
+            epc.all(::isHexDigit) && tid.all(::isHexDigit) &&
+            epc.endsWith(tid) && (epc.length - tid.length) % 4 == 0
+        ) {
+            epc.dropLast(tid.length)
+        } else {
+            epc
+        }
+
+        return tag.copy(epc = cleanEpc, tid = tid)
+    }
+
+    private fun isHexDigit(char: Char): Boolean = char in '0'..'9' || char in 'A'..'F'
 
     /** Remove todas as tags coletadas. */
     fun clear() {

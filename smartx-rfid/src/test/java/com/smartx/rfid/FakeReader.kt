@@ -33,6 +33,12 @@ class FakeReader(
 
     override var targetMacAddress: String? = null
 
+    private var triggerEventListener: ((Boolean) -> Unit)? = null
+
+    override fun setTriggerEventListener(listener: ((pressed: Boolean) -> Unit)?) {
+        triggerEventListener = listener
+    }
+
     /** Parâmetros de conexão que este leitor falso declara. */
     var paramSchema: List<ReaderParam> = emptyList()
 
@@ -51,6 +57,11 @@ class FakeReader(
     var config = ReaderConfig(txPower = 20)
 
     fun emit(tag: RfidTag) = _tags.tryEmit(tag)
+
+    fun emitTrigger(pressed: Boolean) {
+        triggerEventListener?.invoke(pressed)
+        if (pressed) onTriggerPressed() else onTriggerReleased()
+    }
 
     override suspend fun connect(context: Context): Boolean {
         connectCalls++

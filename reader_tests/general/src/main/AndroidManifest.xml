@@ -6,6 +6,7 @@
     <uses-sdk tools:overrideLibrary="com.zebra.rfid.api3" />
 
     <application
+        android:name=".ReaderTestApplication"
         android:allowBackup="false"
         android:label="Reader Test"
         tools:replace="android:label"

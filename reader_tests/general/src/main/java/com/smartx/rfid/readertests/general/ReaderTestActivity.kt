@@ -30,6 +30,8 @@ import android.widget.TextView
 import com.smartx.rfid.ble.BleDevice
 import com.smartx.rfid.ble.BlePermissions
 import com.smartx.rfid.ble.BleScanner
+import com.smartx.rfid.background.ReaderBackgroundService
+import com.smartx.rfid.background.ReaderManagerProvider
 import com.smartx.rfid.core.ConnectionOption
 import com.smartx.rfid.core.ConnectionRequest
 import com.smartx.rfid.core.IRfidReader
@@ -38,7 +40,6 @@ import com.smartx.rfid.core.ReaderCommandSpec
 import com.smartx.rfid.core.ReaderConfig
 import com.smartx.rfid.core.ReaderParam
 import com.smartx.rfid.manager.ReaderManager
-import com.smartx.rfid.manager.ReaderRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -141,7 +142,7 @@ class ReaderTestActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        manager = ReaderManager(applicationContext, ReaderRegistry.createAll())
+        manager = (application as ReaderManagerProvider).readerManager
         scanner = BleScanner(applicationContext)
 
         setContentView(buildUi())
@@ -154,8 +155,6 @@ class ReaderTestActivity : Activity() {
     override fun onDestroy() {
         scanJob?.cancel()
         uiScope.cancel()
-        val m = manager
-        CoroutineScope(Dispatchers.Default).launch { m.disconnect() }
         super.onDestroy()
     }
 
@@ -235,6 +234,12 @@ class ReaderTestActivity : Activity() {
             }
         }
         uiScope.launch {
+            manager.triggerEvents.collect { event ->
+                val action = if (event.pressed) "pressionado" else "liberado"
+                log("GATILHO ${event.readerId} $action")
+            }
+        }
+        uiScope.launch {
             manager.tags.events.collect { tag ->
                 totalReads++
                 lastTag = "EPC=${tag.epc} TID=${tag.tid.ifBlank { "-" }} RSSI=${tag.rssi.ifBlank { "-" }}"
@@ -261,6 +266,14 @@ class ReaderTestActivity : Activity() {
             address = selectedDevice?.address ?: return log("Escolha um dispositivo (BUSCAR) antes de conectar.")
         }
         if (manager.state.value.isConnecting) return log("Já conectando...")
+        val backgroundStarted = try {
+            ReaderBackgroundService.start(this)
+            log("Serviço foreground RFID solicitado; eventos do SDK poderão continuar em segundo plano.")
+            true
+        } catch (e: Exception) {
+            log("AVISO: não foi possível iniciar serviço foreground: ${e.message}")
+            false
+        }
         uiScope.launch {
             log("Preparando conexão: leitor=${reader.readerId}, opção=${option?.id ?: "padrão"}.")
             if (reader.readerId.equals("X714", ignoreCase = true) && option?.id == "serial") {
@@ -275,13 +288,16 @@ class ReaderTestActivity : Activity() {
             log("Aguardando resultado; detalhes de seleção da porta, permissões e setup serão listados abaixo.")
             val ok = manager.connect(reader, request)
             log(if (ok) "CONECTADO em ${reader.displayName}" else "FALHA: ${manager.state.value.lastError}")
+            if (!ok && backgroundStarted) ReaderBackgroundService.stop(this@ReaderTestActivity)
         }
     }
 
     private fun disconnect() {
-        uiScope.launch {
-            manager.disconnect()
-            log("Desconectado.")
+        try {
+            ReaderBackgroundService.stop(this)
+            log("Desconexão solicitada; o serviço vai parar o inventário e liberar o leitor.")
+        } catch (e: Exception) {
+            log("Falha ao parar serviço RFID: ${e.message}")
         }
     }
 
@@ -496,7 +512,7 @@ class ReaderTestActivity : Activity() {
         devices.clear()
         showDevices()
         scanButton.text = "PARAR"
-        log("Buscando dispositivos BLE...")
+        log("Buscando dispositivos Bluetooth pareados e disponíveis...")
         scanJob = uiScope.launch {
             try {
                 scanner.scan().collect { device ->

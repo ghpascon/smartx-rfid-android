@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Bluetooth (API 21–30 e 31+) — usado pelos leitores BLE e pelo BleScanner -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
@@ -16,5 +20,12 @@
 
     <!-- Serial USB do X714 (usb-serial-for-android). required=false: o app continua instalável em aparelhos sem USB host. -->
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+
+    <application>
+        <service
+            android:name=".background.ReaderBackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+    </application>
 
 </manifest>

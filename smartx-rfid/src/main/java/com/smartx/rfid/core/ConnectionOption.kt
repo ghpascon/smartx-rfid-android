@@ -22,8 +22,11 @@ data class ConnectionOption(
         /** Leitor via porta serial/USB do coletor. */
         val SERIAL = ConnectionOption("serial", "Serial")
 
+        /** Leitor RFID Zebra conectado diretamente por USB host (ex.: RFD40). */
+        val USB = ConnectionOption("usb", "USB")
+
         /** Opções conhecidas pela biblioteca. */
-        val ALL: List<ConnectionOption> = listOf(INTEGRATED, BLUETOOTH, SERIAL)
+        val ALL: List<ConnectionOption> = listOf(INTEGRATED, BLUETOOTH, SERIAL, USB)
 
         /** Procura uma opção conhecida pelo [id] (ex.: ao restaurar uma conexão salva). */
         fun fromId(id: String?): ConnectionOption? = ALL.firstOrNull { it.id == id }

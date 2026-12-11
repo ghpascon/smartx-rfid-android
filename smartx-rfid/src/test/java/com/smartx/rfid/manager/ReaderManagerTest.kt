@@ -7,8 +7,12 @@ import com.smartx.rfid.core.ConnectionRequest
 import com.smartx.rfid.core.ReaderCapabilities
 import com.smartx.rfid.core.ReaderConfig
 import com.smartx.rfid.core.ReaderConnectionState
+import com.smartx.rfid.core.ReaderTriggerEvent
 import com.smartx.rfid.core.RfidTag
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -133,6 +137,23 @@ class ReaderManagerTest {
         assertTrue(manager.state.value.isInventorying)
         assertTrue(manager.onKeyUp(291))
         assertFalse(manager.state.value.isInventorying)
+    }
+
+    @Test
+    fun `SDK trigger callbacks are published to the public event flow`() = runTest {
+        val reader = FakeReader()
+        val manager = ReaderManager(context, listOf(reader), backgroundScope)
+        assertTrue(manager.connect(reader, retryDelayMs = 0))
+
+        val events = async { manager.triggerEvents.take(2).toList() }
+        runCurrent()
+        reader.emitTrigger(true)
+        reader.emitTrigger(false)
+
+        assertEquals(
+            listOf(ReaderTriggerEvent("FAKE", true, 0L), ReaderTriggerEvent("FAKE", false, 0L)),
+            events.await().map { it.copy(timestampMs = 0L) }
+        )
     }
 
     @Test

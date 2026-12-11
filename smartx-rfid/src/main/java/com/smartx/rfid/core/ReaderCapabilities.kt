@@ -12,9 +12,9 @@ data class ReaderCapabilities(
     val supportsAutoReconnect: Boolean = true,
 
     /**
-     * true se o gatilho físico chega como `KeyEvent` na Activity (o app deve repassá-lo a
-     * `ReaderManager.onTriggerPressed/Released`). Quando false, o SDK/protocolo do leitor
-     * notifica o gatilho por conta própria.
+    * true se o gatilho físico chega como `KeyEvent` à janela focada (o app deve repassá-lo a
+    * `ReaderManager.onTriggerPressed/Released`). Quando false, o caminho por KeyEvent não se
+    * aplica; callbacks físicos só existem nos adapters que os implementam explicitamente.
      */
     val usesKeyEventTrigger: Boolean = false,
 

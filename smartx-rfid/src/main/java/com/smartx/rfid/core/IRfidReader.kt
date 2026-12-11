@@ -29,6 +29,9 @@ interface IRfidReader {
     /** Recursos/comportamentos específicos do modelo. */
     val capabilities: ReaderCapabilities get() = ReaderCapabilities()
 
+    /** Listener opcional para eventos de gatilho que o SDK/protocolo deste adapter realmente fornece. */
+    fun setTriggerEventListener(listener: ((pressed: Boolean) -> Unit)?) {}
+
     /**
      * Formas de conexão suportadas. Quando há mais de uma, o app deve perguntar ao usuário.
      * Padrão: BLE → [ConnectionOption.BLUETOOTH]; caso contrário → [ConnectionOption.INTEGRATED].

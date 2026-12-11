@@ -44,6 +44,12 @@ class Tsl1128Reader : IRfidReader {
     override val displayName: String = "TSL 1128"
     override val isBle: Boolean = true
 
+    @Volatile private var triggerEventListener: ((Boolean) -> Unit)? = null
+
+    override fun setTriggerEventListener(listener: ((pressed: Boolean) -> Unit)?) {
+        triggerEventListener = listener
+    }
+
     @Volatile private var connectTimeoutMs = 20_000L
 
     override fun connectionParams(option: ConnectionOption?): List<ReaderParam> =
@@ -155,8 +161,14 @@ class Tsl1128Reader : IRfidReader {
     private val switchResponder = SwitchResponder().apply {
         setSwitchStateReceivedDelegate(ISwitchStateReceivedDelegate { state ->
             when {
-                state != SwitchState.OFF && !continuousScanEnabled -> startInventory()
-                state == SwitchState.OFF  && continuousScanEnabled  -> stopInventory()
+                state != SwitchState.OFF && !continuousScanEnabled -> {
+                    triggerEventListener?.invoke(true)
+                    startInventory()
+                }
+                state == SwitchState.OFF && continuousScanEnabled -> {
+                    triggerEventListener?.invoke(false)
+                    stopInventory()
+                }
             }
         })
     }

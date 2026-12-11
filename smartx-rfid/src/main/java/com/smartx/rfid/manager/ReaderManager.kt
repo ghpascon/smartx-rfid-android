@@ -8,6 +8,7 @@ import com.smartx.rfid.core.IRfidReader
 import com.smartx.rfid.core.ReaderCommands
 import com.smartx.rfid.core.ReaderConfig
 import com.smartx.rfid.core.ReaderConnectionState
+import com.smartx.rfid.core.ReaderTriggerEvent
 import com.smartx.rfid.core.connectionSchemas
 import com.smartx.rfid.tags.TagCollector
 import kotlinx.coroutines.CancellationException
@@ -17,8 +18,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -60,6 +65,14 @@ class ReaderManager(
     val activeReader: IRfidReader? get() = _state.value.activeReader
 
     private val _connectionLog = MutableStateFlow<List<String>>(emptyList())
+
+    private val _triggerEvents = MutableSharedFlow<ReaderTriggerEvent>(
+        extraBufferCapacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+
+    /** Eventos de pressionar/soltar gatilho, incluindo callbacks do SDK e KeyEvents encaminhados. */
+    val triggerEvents: SharedFlow<ReaderTriggerEvent> = _triggerEvents.asSharedFlow()
 
     /** Linhas de log da última conexão (com tempo decorrido). */
     val connectionLog: StateFlow<List<String>> = _connectionLog.asStateFlow()
@@ -155,6 +168,7 @@ class ReaderManager(
 
         reader.prepareConnection(request)
         reader.logSink = { msg -> log(msg) }
+        reader.setTriggerEventListener { pressed -> publishTriggerEvent(reader, pressed) }
 
         var ok = false
         try {
@@ -201,12 +215,14 @@ class ReaderManager(
                 _state.update { it.copy(config = config) }
                 log("✓ Pronto! (%.1fs)".format(elapsedSeconds()))
             } else {
+                reader.setTriggerEventListener(null)
                 log("✗ Falha ao conectar. Verifique se o leitor está ligado e próximo.")
                 _state.update {
                     it.copy(isConnecting = false, lastError = "Falha ao conectar ${reader.displayName}")
                 }
             }
         } catch (e: CancellationException) {
+            reader.setTriggerEventListener(null)
             _state.update { it.copy(isConnecting = false) }
             log("Conexão cancelada.")
             throw e
@@ -225,6 +241,7 @@ class ReaderManager(
             if (reader.isInventorying()) reader.stopInventory()
             reader.disconnect()
         }.onFailure { Log.w(TAG, "disconnect reader=${reader.readerId}", it) }
+        reader.setTriggerEventListener(null)
         stopObserving()
         tags.detach()
         tags.clear()
@@ -285,6 +302,7 @@ class ReaderManager(
         val reader = activeReader
         Log.d(TAG, "onTriggerPressed leitor=${reader?.readerId}")
         if (reader == null) return false
+        publishTriggerEvent(reader, true)
         val handled = reader.onTriggerPressed()
         _state.update { it.copy(isInventorying = reader.isInventorying()) }
         return handled
@@ -293,6 +311,7 @@ class ReaderManager(
     /** Gatilho físico liberado. */
     fun onTriggerReleased(): Boolean {
         val reader = activeReader ?: return false
+        publishTriggerEvent(reader, false)
         val handled = reader.onTriggerReleased()
         _state.update { it.copy(isInventorying = reader.isInventorying()) }
         return handled
@@ -361,6 +380,10 @@ class ReaderManager(
     // -------------------------------------------------------------------------
 
     private fun elapsedSeconds() = (System.currentTimeMillis() - logStartMs) / 1000.0
+
+    private fun publishTriggerEvent(reader: IRfidReader, pressed: Boolean) {
+        _triggerEvents.tryEmit(ReaderTriggerEvent(reader.readerId, pressed))
+    }
 
     private fun observe(reader: IRfidReader) {
         stopObserving()

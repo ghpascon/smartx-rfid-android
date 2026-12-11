@@ -35,6 +35,12 @@ class IH25Reader : IRfidReader {
     override val displayName: String = "Honeywell IH25"
     override val isBle: Boolean = true
 
+    @Volatile private var triggerEventListener: ((Boolean) -> Unit)? = null
+
+    override fun setTriggerEventListener(listener: ((pressed: Boolean) -> Unit)?) {
+        triggerEventListener = listener
+    }
+
     @Volatile private var connectTimeoutMs = 20_000L
 
     override fun connectionParams(option: ConnectionOption?): List<ReaderParam> =
@@ -121,6 +127,7 @@ class IH25Reader : IRfidReader {
         }
 
         override fun onRfidTriggered(pressed: Boolean) {
+            triggerEventListener?.invoke(pressed)
             if (pressed) onTriggerPressed() else onTriggerReleased()
         }
 

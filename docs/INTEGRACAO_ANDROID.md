@@ -277,7 +277,7 @@ private fun connectTo(reader: IRfidReader, device: BleDevice) {
 }
 ```
 
-O leitor **Zebra** também aceita `ConnectionOption.SERIAL`. O **NEWLAND** aceita `INTEGRATED` (PDA Newland, porta serial) e `BLUETOOTH` (leitor externo, exige o MAC). Quando `reader.connectionOptions` tiver mais de uma opção, pergunte ao usuário qual usar.
+O leitor **Zebra** aceita `ConnectionOption.USB`, `ConnectionOption.INTEGRATED` e `ConnectionOption.BLUETOOTH`. Para o RFD40 conectado por cabo, selecione `USB` (API3 `SERVICE_USB`) e conecte o leitor ao USB host do Android; conectá-lo à porta USB do computador não o torna acessível ao app no celular. `INTEGRATED` usa o serviço RFID serial do handheld (`SERVICE_SERIAL`) e requer um coletor Zebra compatível. No Bluetooth, a API3 procura leitores Zebra já pareados no Android (não usa BLE GATT); emparelhe o RFD40 nas configurações Bluetooth do sistema e selecione o dispositivo pareado no app. O **NEWLAND** aceita `INTEGRATED` (PDA Newland, porta serial) e `BLUETOOTH` (leitor externo, exige o MAC). Quando `reader.connectionOptions` tiver mais de uma opção, pergunte ao usuário qual usar.
 
 ### 5.4 Conectar passando parâmetros (qualquer leitor, sem hard code)
 
@@ -424,10 +424,11 @@ toggleButton.setOnClickListener { manager.toggleInventory() }
 
 Há dois comportamentos, dependendo do leitor (`reader.capabilities.usesKeyEventTrigger`):
 
-| Leitor                                        | Como o gatilho funciona                                             | O que o app faz                          |
-| --------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------- |
-| C72, P80, XR2, NEWLAND (`true`)               | O botão chega ao app como tecla do Android (`KeyEvent`)             | Encaminhar as teclas ao manager (abaixo) |
-| IH25, ZEBRA, TSL1128, X714, CF-H301 (`false`) | O próprio leitor avisa; o manager atualiza `isInventorying` sozinho | Nada: apenas observe `manager.state`     |
+| Leitor                          | Como o gatilho funciona                                         | O que o app faz                                         |
+| ------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------- |
+| C72, P80, XR2, NEWLAND (`true`) | O botão chega à janela focada como tecla Android (`KeyEvent`)   | Encaminhar as teclas ao manager (abaixo)                |
+| IH25, ZEBRA, TSL1128 (`false`)  | O SDK/protocolo informa o estado do gatilho                     | O manager atualiza inventário e publica `triggerEvents` |
+| Outros modelos (`false`)        | Não implica que exista um evento físico de gatilho implementado | Verifique o suporte específico do adapter               |
 
 Para os leitores de gatilho por tecla, encaminhe os eventos na Activity. Ignore as repetições da tecla segurada:
 
@@ -451,6 +452,35 @@ Comportamento "segurou, lê; soltou, para": `onKeyDown` inicia a leitura e `onKe
 - Se a lista `triggerKeyCodes` do leitor estiver vazia, qualquer tecla é tratada como gatilho, e você pode chamar `manager.onTriggerPressed()` / `onTriggerReleased()` diretamente.
 
 > Há um app de teste geral em `reader_tests/general`: lista dinamicamente todos os leitores do `ReaderRegistry`, conecta (inclusive BLE), ajusta a configuração e lê pelo botão da tela ou pelo gatilho, mostrando as teclas recebidas e as tags lidas. Instale com `./gradlew :reader_tests:general:installDebug`.
+
+### 7.3 Eventos e leitura em segundo plano
+
+Para continuar mantendo a conexão e receber callbacks do SDK com a tela fora de foco, o app deve manter o mesmo `ReaderManager` numa `Application`, implementar `ReaderManagerProvider` e iniciar `ReaderBackgroundService` enquanto a Activity ainda está visível. O serviço exibe uma notificação persistente e mantém o processo em primeiro plano:
+
+```kotlin
+class MyApplication : Application(), ReaderManagerProvider {
+    override val readerManager: ReaderManager by lazy { ReaderManager(this) }
+}
+
+// Depois da ação explícita de conectar, ainda com a Activity visível:
+ReaderBackgroundService.start(this, keepCpuAwake = true)
+
+// Para encerrar a sessão (o serviço também desconecta o leitor):
+ReaderBackgroundService.stop(this)
+```
+
+Colete eventos com um escopo pertencente à `Application` ou ao serviço, não ao ciclo de vida da tela:
+
+```kotlin
+applicationScope.launch {
+    (application as ReaderManagerProvider).readerManager.triggerEvents.collect { event ->
+        if (event.pressed) onReaderTriggerPressed(event.readerId)
+        else onReaderTriggerReleased(event.readerId)
+    }
+}
+```
+
+O serviço mantém o processo/conexão e expõe os callbacks de SDK recebidos por IH25, Zebra e TSL1128 pelo fluxo `triggerEvents`. `keepCpuAwake = true` (padrão) mantém um partial wake lock enquanto a sessão está ativa para permitir processamento com a tela apagada; isso aumenta o consumo de bateria. Passe `false` se preferir economia, aceitando que a entrega em sono profundo pode atrasar. **Isso não transforma `KeyEvent` em evento de serviço**: Android entrega teclas à janela focada, então C72/P80/XR2/Newland não podem ser acionados em background por esse caminho genérico. Para esses modelos é necessário suporte do fabricante (broadcast/SDK de gatilho em background) ou manter o app em primeiro plano. O serviço também não impede encerramento forçado do app, reinicialização ou restrições específicas do fabricante; teste no aparelho-alvo.
 
 ---
 
@@ -510,7 +540,7 @@ lifecycleScope.launch {
 
 Como o `ReaderManager` pertence à `Application`, **não** chame `release()` ao fechar uma tela. Use `release()` só quando o gerenciador não for mais reutilizado: ele desconecta e cancela o escopo interno.
 
-Recomendação de ciclo de vida: pare a leitura quando a tela sair de primeiro plano e desconecte quando o usuário encerrar o fluxo:
+Sem modo background, pare a leitura quando a tela sair de primeiro plano. Se o usuário habilitou o serviço background, **não** chame `stopInventory()` em `onPause()`; pare e desconecte quando ele encerrar explicitamente a sessão:
 
 ```kotlin
 override fun onPause() {

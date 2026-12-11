@@ -4,13 +4,14 @@ Esta página resume os pontos públicos que um app normalmente usa. Para configu
 
 ## Pacotes principais
 
-| Pacote                    | Uso                                                      |
-| ------------------------- | -------------------------------------------------------- |
-| `com.smartx.rfid.manager` | `ReaderManager`, `ReaderRegistry`, estado do gerenciador |
-| `com.smartx.rfid.core`    | interface do leitor, tags, conexão e configuração        |
-| `com.smartx.rfid.tags`    | coleta e filtragem de tags                               |
-| `com.smartx.rfid.ble`     | permissões e descoberta de dispositivos BLE              |
-| `com.smartx.rfid`         | `SmartxRfid` e versão da biblioteca                      |
+| Pacote                       | Uso                                                      |
+| ---------------------------- | -------------------------------------------------------- |
+| `com.smartx.rfid.manager`    | `ReaderManager`, `ReaderRegistry`, estado do gerenciador |
+| `com.smartx.rfid.core`       | interface do leitor, tags, conexão e configuração        |
+| `com.smartx.rfid.tags`       | coleta e filtragem de tags                               |
+| `com.smartx.rfid.ble`        | permissões e descoberta de dispositivos BLE              |
+| `com.smartx.rfid.background` | serviço foreground e compartilhamento do manager         |
+| `com.smartx.rfid`            | `SmartxRfid` e versão da biblioteca                      |
 
 ## Leitores embutidos
 
@@ -42,25 +43,26 @@ val leitor: IRfidReader? = manager.findById("SIMULATOR")
 
 O `ReaderManager` deve ser compartilhado pelo app enquanto as telas ou serviços precisarem da mesma conexão. Seus membros mais usados:
 
-| Membro                                                | Tipo                            | Descrição                                                                           |
-| ----------------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------- |
-| `readers`                                             | `List<IRfidReader>`             | Instâncias disponíveis                                                              |
-| `state`                                               | `StateFlow<ReaderManagerState>` | Conexão, inventário, configuração e erro                                            |
-| `activeReader`                                        | `IRfidReader?`                  | Leitor atualmente conectado                                                         |
-| `connectionLog`                                       | `StateFlow<List<String>>`       | Log da tentativa de conexão                                                         |
-| `tags`                                                | `TagCollector`                  | Coletor de tags do leitor ativo                                                     |
-| `findById(id)`                                        | função                          | Procura leitor pelo ID                                                              |
-| `connect(reader, request, maxAttempts, retryDelayMs)` | suspend                         | Conecta (valida o pedido, aplica `initialConfig`), observa os estados e coleta tags |
-| `connect(readerId, request, ...)`                     | suspend                         | Igual, pelo ID do leitor (false se o ID não existir)                                |
-| `connectionSchemas(reader/readerId)`                  | `List<ConnectionSchema>`        | Opções de conexão e parâmetros aceitos, para montar a tela dinamicamente            |
-| `commands`                                            | `ReaderCommands?`               | Catálogo/execução de comandos do leitor ativo (X714)                                |
-| `disconnect()`                                        | suspend                         | Para inventário, desconecta e limpa tags                                            |
-| `startInventory()` / `stopInventory()`                | funções                         | Inicia ou para inventário                                                           |
-| `toggleInventory()`                                   | função                          | Alterna inventário; retorna se ficou ligado                                         |
-| `onTriggerPressed()` / `onTriggerReleased()`          | funções                         | Encaminha eventos do gatilho                                                        |
-| `readConfig()` / `applyConfig(config)`                | suspend                         | Lê ou aplica configuração                                                           |
-| `clearTags()`                                         | função                          | Limpa as tags consolidadas                                                          |
-| `release()`                                           | suspend                         | Desconecta e cancela o escopo do gerenciador; não reutilizar depois                 |
+| Membro                                                | Tipo                             | Descrição                                                                           |
+| ----------------------------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------- |
+| `readers`                                             | `List<IRfidReader>`              | Instâncias disponíveis                                                              |
+| `state`                                               | `StateFlow<ReaderManagerState>`  | Conexão, inventário, configuração e erro                                            |
+| `activeReader`                                        | `IRfidReader?`                   | Leitor atualmente conectado                                                         |
+| `connectionLog`                                       | `StateFlow<List<String>>`        | Log da tentativa de conexão                                                         |
+| `triggerEvents`                                       | `SharedFlow<ReaderTriggerEvent>` | Eventos de gatilho disponíveis durante a vida do processo                           |
+| `tags`                                                | `TagCollector`                   | Coletor de tags do leitor ativo                                                     |
+| `findById(id)`                                        | função                           | Procura leitor pelo ID                                                              |
+| `connect(reader, request, maxAttempts, retryDelayMs)` | suspend                          | Conecta (valida o pedido, aplica `initialConfig`), observa os estados e coleta tags |
+| `connect(readerId, request, ...)`                     | suspend                          | Igual, pelo ID do leitor (false se o ID não existir)                                |
+| `connectionSchemas(reader/readerId)`                  | `List<ConnectionSchema>`         | Opções de conexão e parâmetros aceitos, para montar a tela dinamicamente            |
+| `commands`                                            | `ReaderCommands?`                | Catálogo/execução de comandos do leitor ativo (X714)                                |
+| `disconnect()`                                        | suspend                          | Para inventário, desconecta e limpa tags                                            |
+| `startInventory()` / `stopInventory()`                | funções                          | Inicia ou para inventário                                                           |
+| `toggleInventory()`                                   | função                           | Alterna inventário; retorna se ficou ligado                                         |
+| `onTriggerPressed()` / `onTriggerReleased()`          | funções                          | Encaminha eventos do gatilho                                                        |
+| `readConfig()` / `applyConfig(config)`                | suspend                          | Lê ou aplica configuração                                                           |
+| `clearTags()`                                         | função                           | Limpa as tags consolidadas                                                          |
+| `release()`                                           | suspend                          | Desconecta e cancela o escopo do gerenciador; não reutilizar depois                 |
 
 O padrão de `connect()` é até 3 tentativas com 1 segundo entre tentativas (ou `request.maxAttempts`/`request.retryDelayMs`). A conexão deve ser chamada em coroutine.
 
@@ -114,11 +116,18 @@ Cada leitura é representada por `RfidTag`:
 ## Conexão
 
 - `ConnectionOption.INTEGRATED`: leitor integrado ao equipamento.
-- `ConnectionOption.BLUETOOTH`: dispositivo BLE externo; requer seleção de dispositivo.
-- `ConnectionOption.SERIAL`: opção serial/USB.
+- `ConnectionOption.BLUETOOTH`: dispositivo Bluetooth externo; geralmente requer seleção de dispositivo. O Zebra usa o transporte Bluetooth clássico API3 descrito abaixo, não BLE GATT.
+- `ConnectionOption.SERIAL`: serviço serial do equipamento/leitor.
+- `ConnectionOption.USB`: leitor Zebra conectado diretamente ao Android por USB host (por exemplo, RFD40); usa `ENUM_TRANSPORT.SERVICE_USB`.
+- Para Zebra, `ConnectionOption.INTEGRATED` usa o serviço serial RFID do handheld (`SERVICE_SERIAL`); requer coletor Zebra e serviço RFID/API3 compatível.
+- `ConnectionOption.BLUETOOTH` no Zebra usa `ENUM_TRANSPORT.BLUETOOTH` da API3, que procura leitores RFD40/RFD8500/RFD90 já pareados no Android (Bluetooth clássico); emparelhe primeiro nas configurações do sistema. Não é uma conexão BLE GATT.
 - `ConnectionRequest(option, address)`: escolha para a conexão; `address` recebe o MAC para BLE.
 
 Cada leitor anuncia `connectionOptions` e `capabilities`. A capability `usesKeyEventTrigger` indica quando o app deve encaminhar `KeyEvent` para `onTriggerPressed()` e `onTriggerReleased()`. `inventoryStateFlow` existe em leitores que podem mudar inventário sem comando do app.
+
+### Segundo plano
+
+`ReaderBackgroundService.start(context, keepCpuAwake = true)` mantém um serviço foreground do tipo `connectedDevice`; o wake lock parcial padrão aumenta a confiabilidade com tela apagada, mas consome bateria. `stop(context)` para o inventário e desconecta o manager fornecido pela `Application`, que deve implementar `ReaderManagerProvider`. Colete `ReaderManager.triggerEvents` num escopo de `Application`/serviço. Os callbacks SDK de IH25, Zebra e TSL1128 são publicados nesse fluxo. `KeyEvent` continua limitado à janela focada e não pode ser encaminhado genericamente ao serviço. Android 13+ pode exigir que o app solicite `POST_NOTIFICATIONS` para exibir a notificação normalmente; o início do serviço deve partir de uma ação explícita enquanto o app está visível.
 
 ## Configuração
 

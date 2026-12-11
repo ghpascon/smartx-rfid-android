@@ -5,6 +5,11 @@ plugins {
 }
 
 def cfg = new groovy.json.JsonSlurper().parse(rootProject.file('config.json'))
+def publicLicenseKey = (cfg.public_license_key as String)
+    .replace('\r\n', '\n')
+    .replace('\\', '\\\\')
+    .replace('"', '\\"')
+    .replace('\n', '\\n')
 
 group = cfg.library.groupId
 version = cfg.library.version
@@ -17,6 +22,7 @@ android {
         minSdk cfg.library.minSdk
         consumerProguardFiles 'consumer-rules.pro'
         buildConfigField 'String', 'VERSION', "\"${cfg.library.version}\""
+        buildConfigField 'String', 'PUBLIC_LICENSE_KEY', "\"${publicLicenseKey}\""
     }
 
     buildFeatures {

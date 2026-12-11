@@ -13,6 +13,44 @@ Esta página resume os pontos públicos que um app normalmente usa. Para configu
 | `com.smartx.rfid.background` | serviço foreground e compartilhamento do manager         |
 | `com.smartx.rfid`            | `SmartxRfid` e versão da biblioteca                      |
 
+## Licenciamento
+
+O pacote `com.smartx.rfid.license` gera pedidos de ativação e valida offline as licenças
+emitidas pelo `LicenseManager` Python. A chave pública é lida de `public_license_key` em
+`config.json` e incluída no build da biblioteca; a chave privada deve permanecer somente no
+emissor Python. Se a chave pública mudar, publique/recompile a biblioteca para distribuir a nova.
+
+```kotlin
+val licenseManager = LicenseManager(context)
+val requestString = licenseManager.buildLicenseRequestString()
+// Envie requestString ao sistema de ativação e receba a string Base64 da licença.
+when (val result = licenseManager.loadLicense(licenseString)) {
+	is LicenseValidationResult.Valid -> {
+		val customer = result.license.attributes["customer"]
+		val stillValid = licenseManager.validateLicense()
+	}
+	is LicenseValidationResult.Invalid -> {
+		// result.error identifica assinatura, expiração, dispositivo, formato ou chave.
+	}
+}
+```
+
+`buildLicenseRequestString()` retorna Base64 de JSON com `hardware_id` e `public_key`,
+compatível com `LicenseManager.parse_license_request_string()` do Python. O emissor deve usar o
+`hardware_id` recebido ao chamar `create_license(..., hardware_id=request["hardware_id"])`.
+No Android, o ID é `android-sha256:` + SHA-256 do `ANDROID_ID`; esse valor é estável para o
+escopo Android do usuário/app e deve ser usado exatamente como recebido. Não use
+`LicenseManager.get_hardware_id()` do Python para essa emissão, pois ele identifica a máquina
+Python, não o Android.
+
+O verificador aceita o formato existente do Python: Base64 de payload JSON UTF-8, seguido por
+`||` e assinatura RSA PKCS#1 v1.5/SHA-256. A assinatura é verificada sobre os bytes originais do
+JSON antes da leitura dos campos. A expiração Python sem fuso (`datetime.now().isoformat()`) é
+interpretada no fuso local do aparelho; timestamps com fuso também são aceitos.
+
+O app manual de validação pode ser instalado com `./gradlew :reader_tests:license:installDebug`.
+Para o fluxo de inicialização bloqueada, persistência privada em `license.txt` e um prompt de integração para outro agente, consulte o [guia de licenciamento Android](LICENCIAMENTO_ANDROID.md).
+
 ## Leitores embutidos
 
 Os IDs são estáveis e podem ser usados em `ReaderRegistry.create(...)` e `ReaderManager.findById(...)`:

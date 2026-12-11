@@ -3,6 +3,7 @@
 Este guia mostra, passo a passo, como usar a biblioteca para fazer um app que **escolhe um leitor, conecta, lê tags e encerra a conexão**. Todo o fluxo passa por uma única classe, o `ReaderManager`; o app nunca chama diretamente os SDKs dos fabricantes.
 
 Para consultar cada classe e campo em detalhe, veja a [referência da API](REFERENCIA_API.md).
+Para validar licenças emitidas pelo Python e bloquear o app antes da ativação, veja o [guia de licenciamento Android](LICENCIAMENTO_ANDROID.md).
 
 ## Visão geral do fluxo
 

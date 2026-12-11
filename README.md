@@ -8,7 +8,7 @@ Tudo que muda entre versões/ambientes (versão, coordenadas Maven, SDKs de fabr
 
 ## Uso
 
-Para integrar a biblioteca em um app Android, consulte o [guia de integração](docs/INTEGRACAO_ANDROID.md) e a [referência da API](docs/REFERENCIA_API.md).
+Para integrar a biblioteca em um app Android, consulte o [guia de integração](docs/INTEGRACAO_ANDROID.md), a [referência da API](docs/REFERENCIA_API.md) e o [guia de licenciamento Android](docs/LICENCIAMENTO_ANDROID.md).
 
 ### 1. Dependência
 
@@ -90,6 +90,7 @@ smartx-rfid/src/main/java/com/smartx/rfid/
 ├── ble/         BleScanner, BlePermissions
 └── devices/     um pacote por leitor (c72, cfh301, ih25, p80, tsl1128, newland, x714, xr2, zebra)
 vendor-sdks/     AAR/JAR de fabricantes empacotados como artefatos Maven
+reader_tests/    apps de teste para leitores e validação de licenças
 scripts/         commit, build, publicação
 config.json      versão, coordenadas Maven, SDKs
 ```

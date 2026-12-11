@@ -2,7 +2,7 @@
   "library": {
     "groupId": "com.smartx.rfid",
     "artifactId": "smartx-rfid",
-    "version": "2.0.7",
+    "version": "2.1.0",
     "name": "SmartX RFID",
     "description": "Biblioteca Android unificada para leitores RFID UHF (Chainway C72/P80, Honeywell, Zebra, TSL, X714, XR2, CF-H301, Newland)",
     "namespace": "com.smartx.rfid",
@@ -67,5 +67,6 @@
         "type": "jar"
       }
     ]
-  }
+  },
+  "public_license_key": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA00QgDyPjuscTBoWBnS1p\nGReG6ysiK8eEel0BRGp4gv825GJf4LQkhdKXU78f+dh9cxIYKOlHOa2xXyTCHX2s\nRbYIqaDxyop3tVoH+hZcB7oxijiyxhEYrm5Ev5Mh54nALAaP6FZJl+YHiX5OOgTu\n5enor/YiYXnftzybd2S8Z6wGCDEmyRjZm03+OD3kJhuEC3l8vS6Iq0rl57CC0Jw8\n2qrLJeWr6WFdQUJ6BnXjg4foA6wXdteNDU8ARh/whbd6ie3qHZzhcCncgNZqok4O\njjjIWQzhSOtKxg3DywiKAT0LIh9QReMIzLxcoSqi2LMgLbJANcrexsiJUeHEYx/l\noQIDAQAB\n-----END PUBLIC KEY-----"
 }

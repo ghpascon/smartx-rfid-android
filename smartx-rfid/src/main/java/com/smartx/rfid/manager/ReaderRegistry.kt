@@ -7,6 +7,7 @@ import com.smartx.rfid.devices.cfh301.CfH301Reader
 import com.smartx.rfid.devices.ih25.IH25Reader
 import com.smartx.rfid.devices.newland.NewlandReader
 import com.smartx.rfid.devices.p80.P80Reader
+import com.smartx.rfid.devices.r6.R6Reader
 import com.smartx.rfid.devices.simulator.SimulatorReader
 import com.smartx.rfid.devices.tsl1128.Tsl1128Reader
 import com.smartx.rfid.devices.x714.X714Reader
@@ -32,6 +33,7 @@ object ReaderRegistry {
     private val builtIns: List<Pair<String, () -> IRfidReader>> = listOf(
         "C72" to { C72Reader() },
         "P80" to { P80Reader() },
+        "R6" to { R6Reader() },
         "SIMULATOR" to { SimulatorReader() },
         "CF-H301" to { CfH301Reader() },
         "IH25" to { IH25Reader() },

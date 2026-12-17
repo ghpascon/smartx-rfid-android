@@ -41,3 +41,4 @@ include ':vendor-sdks'
 // Apps de teste de leitores (não fazem parte da biblioteca publicada).
 include ':reader_tests:general'
 include ':reader_tests:license'
+include ':reader_tests:xgrid'

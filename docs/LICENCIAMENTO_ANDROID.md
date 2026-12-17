@@ -42,7 +42,7 @@ license_text = issuer.create_license(
 
 `issuer` é uma instância Python configurada com a **chave privada** correspondente à chave pública do Android. A chave privada não deve ser empacotada no app, nesta biblioteca ou no repositório Android. A chave pública é o campo `public_license_key` de `config.json`, em PEM dentro de uma string JSON. Alterar a chave pública exige recompilar/publicar a biblioteca e distribuir a versão atualizada aos apps.
 
-O ID Android é `android-sha256:` seguido do SHA-256 do `ANDROID_ID`. O emissor Python grava exatamente esse texto no campo `hardware_id`. O ID é estável no escopo Android do usuário/app e da assinatura do app, mas pode mudar em cenários como restauração de fábrica ou alteração de assinatura.
+O ID Android é o valor original de `Settings.Secure.ANDROID_ID`, sem hash ou prefixo. Se a plataforma não disponibilizar o valor, o SDK retorna `unknown`. O emissor Python grava exatamente esse texto no campo `hardware_id`. O ID é estável no escopo Android do usuário/app e da assinatura do app, mas pode mudar em cenários como restauração de fábrica ou alteração de assinatura.
 
 O formato da licença continua compatível com o Python existente: Base64 de `payload JSON UTF-8 + b"||" + assinatura RSA`. Não reserializar o JSON depois de assinado; a verificação usa os bytes originais do payload.
 

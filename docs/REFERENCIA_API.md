@@ -38,8 +38,9 @@ when (val result = licenseManager.loadLicense(licenseString)) {
 `buildLicenseRequestString()` retorna Base64 de JSON com `hardware_id` e `public_key`,
 compatível com `LicenseManager.parse_license_request_string()` do Python. O emissor deve usar o
 `hardware_id` recebido ao chamar `create_license(..., hardware_id=request["hardware_id"])`.
-No Android, o ID é `android-sha256:` + SHA-256 do `ANDROID_ID`; esse valor é estável para o
-escopo Android do usuário/app e deve ser usado exatamente como recebido. Não use
+No Android, o ID é o valor original de `Settings.Secure.ANDROID_ID`, sem hash ou prefixo
+(ou `unknown` quando indisponível); esse valor é estável para o escopo Android do usuário/app e
+deve ser usado exatamente como recebido. Não use
 `LicenseManager.get_hardware_id()` do Python para essa emissão, pois ele identifica a máquina
 Python, não o Android.
 

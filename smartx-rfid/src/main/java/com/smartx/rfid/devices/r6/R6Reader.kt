@@ -435,7 +435,7 @@ class R6Reader : IRfidReader {
      * o keycode 4 é "solto". O keycode bruto vai para o log para diagnóstico.
      */
     internal fun handleKeyDown(keycode: Int) {
-        log("R6: tecla pressionada (keycode=$keycode)")
+        log("R6: SDK onKeyDown(keycode=$keycode) ${keyContext()}")
         if (_connectionState.value != ReaderConnectionState.CONNECTED) return
         if (keycode == KEY_TRIGGER_UP) return
         if (sawKeyUp) {
@@ -455,8 +455,19 @@ class R6Reader : IRfidReader {
     /** true depois de o firmware enviar a primeira soltura (keycode 4). */
     @Volatile private var sawKeyUp = false
 
+    @Volatile private var lastKeyAtMs = 0L
+
+    /** Contexto para diagnóstico: tempo desde o evento anterior, leitura e se já houve keyUp. */
+    private fun keyContext(): String {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val since = if (lastKeyAtMs == 0L) "primeiro" else "+${now - lastKeyAtMs}ms"
+        lastKeyAtMs = now
+        return "[$since, leitura=${if (_inventoryState.value) "ligada" else "parada"}, " +
+            "keyUp(4) já visto=$sawKeyUp, thread=${Thread.currentThread().name}]"
+    }
+
     internal fun handleKeyUp(keycode: Int) {
-        log("R6: tecla solta (keycode=$keycode)")
+        log("R6: SDK onKeyUp(keycode=$keycode) ${keyContext()}")
         if (keycode != KEY_TRIGGER_UP) return
         sawKeyUp = true
         triggerHeld = false

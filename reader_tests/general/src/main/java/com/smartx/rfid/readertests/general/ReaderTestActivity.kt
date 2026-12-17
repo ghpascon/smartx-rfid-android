@@ -13,6 +13,7 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -88,6 +89,9 @@ class ReaderTestActivity : Activity() {
     private var inventoryStarts = 0
     private var inventoryStops = 0
     private var totalReads = 0
+    private var sessionReads = 0
+    private var sessionStartAt = 0L
+    private var lastKeyAt = 0L
     private var lastKey = "-"
     private var lastTag = "-"
     private var wasInventorying = false
@@ -185,7 +189,14 @@ class ReaderTestActivity : Activity() {
             }
             val dir = if (down) "DOWN" else "UP  "
             lastKey = "$dir $name ($code) scan=${event.scanCode}"
-            log("TECLA $dir $name ($code) scan=${event.scanCode}$note")
+            val now = android.os.SystemClock.elapsedRealtime()
+            val since = if (lastKeyAt == 0L) "-" else "+${now - lastKeyAt}ms"
+            lastKeyAt = now
+            val dev = event.device?.name ?: "dev=${event.deviceId}"
+            log(
+                "TECLA $dir $name ($code) scan=${event.scanCode} $since fonte=0x${Integer.toHexString(event.source)} " +
+                    "origem='$dev' flags=0x${Integer.toHexString(event.flags)} leitura=${if (wasInventorying) "ligada" else "parada"}$note"
+            )
         }
 
         val handled = when {
@@ -209,10 +220,13 @@ class ReaderTestActivity : Activity() {
                     wasInventorying = s.isInventorying
                     if (s.isInventorying) {
                         inventoryStarts++
-                        log(">>> LEITURA INICIADA")
+                        sessionReads = 0
+                        sessionStartAt = android.os.SystemClock.elapsedRealtime()
+                        log(">>> LEITURA INICIADA (#$inventoryStarts)")
                     } else {
                         inventoryStops++
-                        log("<<< LEITURA PARADA")
+                        val secs = (android.os.SystemClock.elapsedRealtime() - sessionStartAt) / 1000.0
+                        log("<<< LEITURA PARADA (#$inventoryStops): $sessionReads leituras em ${"%.1f".format(Locale.US, secs)}s")
                     }
                 }
                 // Preenche os campos de configuração com o que o leitor devolveu ao conectar.
@@ -242,6 +256,10 @@ class ReaderTestActivity : Activity() {
         uiScope.launch {
             manager.tags.events.collect { tag ->
                 totalReads++
+                sessionReads++
+                if (sessionReads <= 5) {
+                    log("TAG #$sessionReads epc=${tag.epc} (${tag.epc.length} hex) tid=${tag.tid.ifBlank { "-" }} rssi=${tag.rssi.ifBlank { "-" }}")
+                }
                 lastTag = "EPC=${tag.epc} TID=${tag.tid.ifBlank { "-" }} RSSI=${tag.rssi.ifBlank { "-" }}"
             }
         }
@@ -632,6 +650,7 @@ class ReaderTestActivity : Activity() {
     }
 
     private fun log(message: String) {
+        Log.d("ReaderTest", message)
         logLines.addFirst("${timeFormat.format(Date())}  $message")
         while (logLines.size > MAX_LOG_LINES) logLines.removeLast()
         if (::logView.isInitialized) logView.text = logLines.joinToString("\n")

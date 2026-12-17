@@ -7,7 +7,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
-import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.Signature
 import java.security.interfaces.RSAPublicKey
@@ -38,7 +37,7 @@ class LicenseManager @JvmOverloads constructor(
     var licenseData: LicenseData? = null
         private set
 
-    /** ID estável por dispositivo, calculado a partir do ANDROID_ID e não do ID de instalação. */
+    /** Retorna o ANDROID_ID do dispositivo, sem transformação. */
     fun getHardwareId(): String = hardwareIdProvider().also {
         require(it.isNotBlank()) { "O identificador do dispositivo está vazio" }
     }
@@ -196,26 +195,14 @@ class LicenseManager @JvmOverloads constructor(
         private const val SIGNATURE_ALGORITHM = "SHA256withRSA"
         private val SEPARATOR = byteArrayOf('|'.code.toByte(), '|'.code.toByte())
 
-        /**
-         * Android ID é scoped pelo usuário/dispositivo e assinatura do app. O hash evita expor o
-         * valor cru; seu resultado é o ID que deve acompanhar o pedido e ser assinado pelo Python.
-         */
+        /** Lê o ANDROID_ID original; retorna `unknown` quando a plataforma não o disponibiliza. */
         @JvmStatic
         fun androidHardwareId(context: Context): String {
-            val androidId = Settings.Secure.getString(
+            return Settings.Secure.getString(
                 context.applicationContext.contentResolver,
                 Settings.Secure.ANDROID_ID
-            )?.trim().orEmpty()
-            require(androidId.isNotEmpty() && androidId != LEGACY_INVALID_ANDROID_ID) {
-                "ANDROID_ID indisponível neste dispositivo"
-            }
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest(androidId.toByteArray(StandardCharsets.UTF_8))
-                .joinToString("") { byte -> "%02x".format(byte) }
-            return "android-sha256:$digest"
+            ) ?: "unknown"
         }
-
-        private const val LEGACY_INVALID_ANDROID_ID = "9774d56d682e549c"
     }
 }
 

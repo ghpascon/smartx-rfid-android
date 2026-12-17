@@ -1,24 +1,30 @@
 package com.smartx.rfid.xgrid
 
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.MediaType.Companion.toMediaType
 import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.format.DateTimeParseException
+import java.util.concurrent.TimeUnit
+import okhttp3.ResponseBody
+import retrofit2.Response
+import retrofit2.Retrofit
+import retrofit2.http.Body
+import retrofit2.http.GET
+import retrofit2.http.Header
+import retrofit2.http.POST
 
 /**
  * Cliente autenticado da API XGrid.
  *
  * O cliente autentica sob demanda e renova o token antes do vencimento. As chamadas de rede
- * são executadas em [Dispatchers.IO], portanto seus métodos devem ser chamados de uma coroutine.
+ * são executadas assincronamente pelo Retrofit e podem ser canceladas junto com a coroutine chamadora.
  */
 class XGrid @JvmOverloads constructor(
     baseUrl: String,
@@ -31,6 +37,18 @@ class XGrid @JvmOverloads constructor(
     val baseUrl: String = baseUrl.trim().trimEnd('/').also(::validateBaseUrl)
 
     private val authenticationMutex = Mutex()
+    private val service: XGridService by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        val okHttpClient = OkHttpClient.Builder()
+            .connectTimeout(connectTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
+            .writeTimeout(readTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
+            .build()
+        Retrofit.Builder()
+            .baseUrl("$baseUrl/")
+            .client(okHttpClient)
+            .build()
+            .create(XGridService::class.java)
+    }
 
     @Volatile
     private var profileName: String? = null
@@ -66,13 +84,16 @@ class XGrid @JvmOverloads constructor(
     /** Valida a conexão autenticada consultando `/api/auth/me` com o token Bearer atual. */
     suspend fun checkConnection(): String {
         val token = ensureValidToken()
-        return request("GET", "/api/auth/me", payload = null, bearerToken = token)
+        return service.getCurrentUser(bearerHeader(token)).readBody()
     }
 
     /** Envia o payload recebido para `/api/xscan/keepalive` com autenticação Bearer. */
     suspend fun keepAlive(payload: JSONObject): String {
         val token = ensureValidToken()
-        return post("/api/xscan/keepalive", payload.toString(), token)
+        return service.keepAlive(
+            bearerHeader(token),
+            payload.toString().toRequestBody(JSON_MEDIA_TYPE)
+        ).readBody()
     }
 
     /** Conveniência para enviar payloads representados como mapa Kotlin. */
@@ -116,7 +137,9 @@ class XGrid @JvmOverloads constructor(
         val requestBody = JSONObject()
             .put("username", user)
             .put("password", password)
-        val responseBody = post("/api/auth/login", requestBody.toString(), bearerToken = null)
+        val responseBody = service.login(
+            requestBody.toString().toRequestBody(JSON_MEDIA_TYPE)
+        ).readBody()
         val response = try {
             JSONObject(responseBody)
         } catch (error: Exception) {
@@ -150,48 +173,15 @@ class XGrid @JvmOverloads constructor(
         return true
     }
 
-    private suspend fun post(path: String, payload: String, bearerToken: String?): String =
-        request("POST", path, payload, bearerToken)
+    private fun bearerHeader(token: String): String = "Bearer $token"
 
-    private suspend fun request(
-        method: String,
-        path: String,
-        payload: String?,
-        bearerToken: String?
-    ): String =
-        withContext(Dispatchers.IO) {
-            val connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
-                requestMethod = method
-                connectTimeout = connectTimeoutMillis
-                readTimeout = readTimeoutMillis
-                doOutput = payload != null
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Accept", "application/json")
-                bearerToken?.let { setRequestProperty("Authorization", "Bearer $it") }
-            }
-
-            try {
-                payload?.let { body ->
-                    connection.outputStream.use { output ->
-                        output.write(body.toByteArray(StandardCharsets.UTF_8))
-                    }
-                }
-                val statusCode = connection.responseCode
-                val responseStream = if (statusCode in 200..299) {
-                    connection.inputStream
-                } else {
-                    connection.errorStream
-                }
-                val responseBody = responseStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
-                if (statusCode !in 200..299) {
-                    val detail = responseBody.take(MAX_ERROR_BODY_LENGTH)
-                    throw IOException("XGrid retornou HTTP $statusCode${if (detail.isBlank()) "" else ": $detail"}")
-                }
-                responseBody
-            } finally {
-                connection.disconnect()
-            }
+    private fun Response<ResponseBody>.readBody(): String {
+        if (!isSuccessful) {
+            val detail = errorBody()?.use { it.string() }.orEmpty().take(MAX_ERROR_BODY_LENGTH)
+            throw IOException("XGrid retornou HTTP ${code()}${if (detail.isBlank()) "" else ": $detail"}")
         }
+        return body()?.use { it.string() }.orEmpty()
+    }
 
     private fun clearCredentials() {
         profileName = null
@@ -212,7 +202,7 @@ class XGrid @JvmOverloads constructor(
 
     private fun validateBaseUrl(url: String) {
         require(url.isNotBlank()) { "A URL base do XGrid não pode ser vazia" }
-        val parsed = runCatching { URL(url) }.getOrElse {
+        val parsed = runCatching { java.net.URI(url).toURL() }.getOrElse {
             throw IllegalArgumentException("A URL base do XGrid é inválida", it)
         }
         require(parsed.protocol.equals("http", ignoreCase = true) || parsed.protocol.equals("https", ignoreCase = true)) {
@@ -228,5 +218,20 @@ class XGrid @JvmOverloads constructor(
         const val DEFAULT_TIMEOUT_MILLIS = 15_000
         const val TOKEN_REFRESH_LEAD_SECONDS = 30L
         const val MAX_ERROR_BODY_LENGTH = 2_000
+        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
+}
+
+private interface XGridService {
+    @POST("api/auth/login")
+    suspend fun login(@Body body: okhttp3.RequestBody): Response<ResponseBody>
+
+    @GET("api/auth/me")
+    suspend fun getCurrentUser(@Header("Authorization") bearerToken: String): Response<ResponseBody>
+
+    @POST("api/xscan/keepalive")
+    suspend fun keepAlive(
+        @Header("Authorization") bearerToken: String,
+        @Body payload: okhttp3.RequestBody
+    ): Response<ResponseBody>
 }

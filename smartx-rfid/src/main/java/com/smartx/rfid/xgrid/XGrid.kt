@@ -63,6 +63,12 @@ class XGrid @JvmOverloads constructor(
         authenticateLocked()
     }
 
+    /** Valida a conexão autenticada consultando `/api/auth/me` com o token Bearer atual. */
+    suspend fun checkConnection(): String {
+        val token = ensureValidToken()
+        return request("GET", "/api/auth/me", payload = null, bearerToken = token)
+    }
+
     /** Envia o payload recebido para `/api/xscan/keepalive` com autenticação Bearer. */
     suspend fun keepAlive(payload: JSONObject): String {
         val token = ensureValidToken()
@@ -145,20 +151,30 @@ class XGrid @JvmOverloads constructor(
     }
 
     private suspend fun post(path: String, payload: String, bearerToken: String?): String =
+        request("POST", path, payload, bearerToken)
+
+    private suspend fun request(
+        method: String,
+        path: String,
+        payload: String?,
+        bearerToken: String?
+    ): String =
         withContext(Dispatchers.IO) {
             val connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
+                requestMethod = method
                 connectTimeout = connectTimeoutMillis
                 readTimeout = readTimeoutMillis
-                doOutput = true
+                doOutput = payload != null
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", "application/json")
                 bearerToken?.let { setRequestProperty("Authorization", "Bearer $it") }
             }
 
             try {
-                connection.outputStream.use { output ->
-                    output.write(payload.toByteArray(StandardCharsets.UTF_8))
+                payload?.let { body ->
+                    connection.outputStream.use { output ->
+                        output.write(body.toByteArray(StandardCharsets.UTF_8))
+                    }
                 }
                 val statusCode = connection.responseCode
                 val responseStream = if (statusCode in 200..299) {

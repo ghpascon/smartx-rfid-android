@@ -40,10 +40,12 @@ class XGridTestActivity : Activity() {
     private lateinit var usernameInput: EditText
     private lateinit var passwordInput: EditText
     private lateinit var loginButton: Button
+    private lateinit var connectionTestButton: Button
     private lateinit var keepAliveButton: Button
     private lateinit var logs: TextView
     private lateinit var logsScroll: ScrollView
     private var xgrid: XGrid? = null
+    private var sessionAuthenticated = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -103,6 +105,10 @@ class XGridTestActivity : Activity() {
         loginCard.addView(passwordInput, marginTop(6))
         loginButton = primaryButton("Entrar e enviar payload de teste", ::loginAndSend)
         loginCard.addView(loginButton, marginTop(14))
+        connectionTestButton = secondaryButton("Testar conexão (/api/auth/me)", ::testConnection).apply {
+            isEnabled = false
+        }
+        loginCard.addView(connectionTestButton, marginTop(8))
         keepAliveButton = secondaryButton("Enviar keepalive novamente", ::sendKeepAlive).apply {
             isEnabled = false
         }
@@ -151,6 +157,7 @@ class XGridTestActivity : Activity() {
         }
 
         setBusy(true)
+        sessionAuthenticated = false
         appendLog("Iniciando login em $baseUrl/api/auth/login")
         val client = try {
             XGrid(baseUrl, username, password)
@@ -163,11 +170,13 @@ class XGridTestActivity : Activity() {
         activityScope.launch {
             try {
                 if (!client.login()) {
-                    keepAliveButton.isEnabled = false
+                    xgrid = null
                     appendLog("Login recusado: role master não é aceita por este fluxo.")
                     return@launch
                 }
+                sessionAuthenticated = true
                 keepAliveButton.isEnabled = true
+                connectionTestButton.isEnabled = true
                 appendLog("Login concluído${client.getProfileName()?.let { " — perfil: $it" }.orEmpty()}.")
                 client.getCompanyName()?.let { appendLog("Empresa: $it") }
                 client.getExpiresAt()?.let { appendLog("Token válido até ${formatInstant(it)}") }
@@ -178,6 +187,28 @@ class XGridTestActivity : Activity() {
                 throw error
             } catch (error: Exception) {
                 appendLog("Falha: ${error.message ?: error::class.java.simpleName}")
+            } finally {
+                setBusy(false)
+            }
+        }
+    }
+
+    private fun testConnection() {
+        val client = xgrid
+        if (client == null || !sessionAuthenticated) {
+            appendLog("Faça login antes de testar a conexão.")
+            return
+        }
+        setBusy(true)
+        appendLog("Testando conexão autenticada em /api/auth/me")
+        activityScope.launch {
+            try {
+                val response = client.checkConnection()
+                appendLog("Conexão validada: ${response.ifBlank { "(resposta vazia)" }}")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                appendLog("Falha no teste de conexão: ${error.message ?: error::class.java.simpleName}")
             } finally {
                 setBusy(false)
             }
@@ -291,7 +322,8 @@ class XGridTestActivity : Activity() {
 
     private fun setBusy(busy: Boolean) {
         loginButton.isEnabled = !busy
-        keepAliveButton.isEnabled = !busy && xgrid?.isAuthenticated() == true
+        connectionTestButton.isEnabled = !busy && sessionAuthenticated
+        keepAliveButton.isEnabled = !busy && sessionAuthenticated && xgrid?.isAuthenticated() == true
         loginButton.text = if (busy) "Processando…" else "Entrar e enviar payload de teste"
     }
 

@@ -28,8 +28,8 @@ import retrofit2.http.POST
  */
 class XGrid @JvmOverloads constructor(
     baseUrl: String,
-    private val user: String,
-    private val password: String,
+    private val user: String = "",
+    private val password: String = "",
     private val connectTimeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS,
     private val readTimeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS
 ) {
@@ -66,7 +66,6 @@ class XGrid @JvmOverloads constructor(
     private var companyName: String? = null
 
     init {
-        require(user.isNotBlank()) { "O usuário do XGrid não pode ser vazio" }
         require(connectTimeoutMillis > 0) { "O timeout de conexão deve ser maior que zero" }
         require(readTimeoutMillis > 0) { "O timeout de leitura deve ser maior que zero" }
     }
@@ -86,6 +85,9 @@ class XGrid @JvmOverloads constructor(
         val token = ensureValidToken()
         return service.getCurrentUser(bearerHeader(token)).readBody()
     }
+
+    /** Verifica se o serviço XGrid está disponível consultando o endpoint público `/health`. */
+    suspend fun checkHealth(): String = service.health().readBody()
 
     /** Envia o payload recebido para `/api/xscan/keepalive` com autenticação Bearer. */
     suspend fun keepAlive(payload: JSONObject): String {
@@ -133,6 +135,7 @@ class XGrid @JvmOverloads constructor(
 
     /** Deve ser chamado com [authenticationMutex] adquirido. */
     private suspend fun authenticateLocked(): Boolean {
+        if (user.isBlank()) throw IOException("O usuário do XGrid não pode ser vazio")
         clearCredentials()
         val requestBody = JSONObject()
             .put("username", user)
@@ -223,6 +226,9 @@ class XGrid @JvmOverloads constructor(
 }
 
 private interface XGridService {
+    @GET("health")
+    suspend fun health(): Response<ResponseBody>
+
     @POST("api/auth/login")
     suspend fun login(@Body body: okhttp3.RequestBody): Response<ResponseBody>
 

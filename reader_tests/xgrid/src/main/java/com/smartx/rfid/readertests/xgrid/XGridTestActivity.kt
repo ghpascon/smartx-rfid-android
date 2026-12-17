@@ -39,6 +39,7 @@ class XGridTestActivity : Activity() {
     private lateinit var urlInput: EditText
     private lateinit var usernameInput: EditText
     private lateinit var passwordInput: EditText
+    private lateinit var healthButton: Button
     private lateinit var loginButton: Button
     private lateinit var connectionTestButton: Button
     private lateinit var keepAliveButton: Button
@@ -103,8 +104,10 @@ class XGridTestActivity : Activity() {
         loginCard.addView(fieldLabel("SENHA").apply { setPadding(0, dp(14), 0, dp(0)) })
         passwordInput = editField("Senha XGrid", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         loginCard.addView(passwordInput, marginTop(6))
+        healthButton = secondaryButton("Verificar serviço (/health)", ::testHealth)
+        loginCard.addView(healthButton, marginTop(14))
         loginButton = primaryButton("Entrar e enviar payload de teste", ::loginAndSend)
-        loginCard.addView(loginButton, marginTop(14))
+        loginCard.addView(loginButton, marginTop(8))
         connectionTestButton = secondaryButton("Testar conexão (/api/auth/me)", ::testConnection).apply {
             isEnabled = false
         }
@@ -187,6 +190,35 @@ class XGridTestActivity : Activity() {
                 throw error
             } catch (error: Exception) {
                 appendLog("Falha: ${error.message ?: error::class.java.simpleName}")
+            } finally {
+                setBusy(false)
+            }
+        }
+    }
+
+    private fun testHealth() {
+        val baseUrl = urlInput.text.toString().trim()
+        if (baseUrl.isBlank()) {
+            appendLog("Informe a URL base para testar /health.")
+            return
+        }
+        val client = try {
+            XGrid(baseUrl)
+        } catch (error: Exception) {
+            appendLog("URL inválida: ${error.message}")
+            return
+        }
+
+        setBusy(true)
+        appendLog("Verificando disponibilidade em $baseUrl/health (sem autenticação)")
+        activityScope.launch {
+            try {
+                val response = client.checkHealth()
+                appendLog("Serviço disponível: ${response.ifBlank { "(resposta vazia)" }}")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                appendLog("Falha na verificação de /health: ${error.message ?: error::class.java.simpleName}")
             } finally {
                 setBusy(false)
             }
@@ -321,6 +353,7 @@ class XGridTestActivity : Activity() {
     }
 
     private fun setBusy(busy: Boolean) {
+        healthButton.isEnabled = !busy
         loginButton.isEnabled = !busy
         connectionTestButton.isEnabled = !busy && sessionAuthenticated
         keepAliveButton.isEnabled = !busy && sessionAuthenticated && xgrid?.isAuthenticated() == true

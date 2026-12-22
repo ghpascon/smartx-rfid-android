@@ -1,10 +1,13 @@
 package com.smartx.rfid.xgrid
 
+import android.content.Context
+import com.smartx.rfid.license.LicenseManager
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.time.Duration
@@ -31,10 +34,23 @@ class XGrid @JvmOverloads constructor(
     private val user: String = "",
     private val password: String = "",
     private val connectTimeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS,
-    private val readTimeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS
+    private val readTimeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS,
+    context: Context? = null
 ) {
     /** URL de instalação da API, normalizada sem barras finais. */
     val baseUrl: String = baseUrl.trim().trimEnd('/').also(::validateBaseUrl)
+    private val applicationContext: Context? = context?.applicationContext
+
+    /** Cria um cliente associado ao dispositivo para os endpoints que exigem `hardwareId`. */
+    @JvmOverloads
+    constructor(
+        context: Context,
+        baseUrl: String,
+        user: String = "",
+        password: String = "",
+        connectTimeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS,
+        readTimeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS
+    ) : this(baseUrl, user, password, connectTimeoutMillis, readTimeoutMillis, context)
 
     private val authenticationMutex = Mutex()
     private val service: XGridService by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -100,6 +116,39 @@ class XGrid @JvmOverloads constructor(
 
     /** Conveniência para enviar payloads representados como mapa Kotlin. */
     suspend fun keepAlive(payload: Map<String, *>): String = keepAlive(JSONObject(payload))
+
+    /** Busca objetos pelos EPCs informados em `/api/objects/get_objects_by_epcs`. */
+    suspend fun getObjectsByEpcs(epcs: List<String>): List<Map<String, Any?>> {
+        val token = ensureValidToken()
+        val responseBody = service.getObjectsByEpcs(
+            bearerHeader(token),
+            JSONArray(epcs).toString().toRequestBody(JSON_MEDIA_TYPE)
+        ).readBody()
+        return parseObjectsResponse(responseBody)
+    }
+
+    /** Busca as ações disponíveis para o dispositivo e retorna somente a lista `actions`. */
+    suspend fun getXscanActions(): List<Map<String, Any?>> {
+        val token = ensureValidToken()
+        val responseBody = service.getXscanActions(
+            bearerHeader(token),
+            getDeviceHardwareId()
+        ).readBody()
+        return parseActionsResponse(responseBody)
+    }
+
+    /** Executa uma ação XScan com o ID informado e as tags recebidas do leitor. */
+    suspend fun executeXscanAction(actionId: Int, tags: List<JSONObject>): String {
+        val token = ensureValidToken()
+        val payload = JSONObject()
+            .put("hardwareId", getDeviceHardwareId())
+            .put("action_id", actionId)
+            .put("tags", JSONArray(tags))
+        return service.executeXscanAction(
+            bearerHeader(token),
+            payload.toString().toRequestBody(JSON_MEDIA_TYPE)
+        ).readBody()
+    }
 
     /** Nome do perfil retornado pelo último login válido, ou `null` antes da autenticação. */
     fun getProfileName(): String? = profileName
@@ -203,6 +252,65 @@ class XGrid @JvmOverloads constructor(
     private fun JSONObject.optNullableString(key: String): String? =
         if (!has(key) || isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
 
+    private fun parseObjectsResponse(responseBody: String): List<Map<String, Any?>> {
+        val objects = try {
+            JSONArray(responseBody)
+        } catch (error: Exception) {
+            throw IOException("Resposta inválida do XGrid: lista de objetos esperada", error)
+        }
+        return (0 until objects.length()).mapIndexed { index, itemIndex ->
+            val item = objects.opt(itemIndex) as? JSONObject
+                ?: throw IOException("Resposta inválida do XGrid: objeto na posição $index inválido")
+            item.toMap()
+        }
+    }
+
+    /** Extrai e converte a lista `actions` do envelope JSON retornado pela API. */
+    private fun parseActionsResponse(responseBody: String): List<Map<String, Any?>> {
+        val actions = try {
+            JSONObject(responseBody).optJSONArray("actions")
+                ?: throw IOException("Resposta inválida do XGrid: lista 'actions' ausente")
+        } catch (error: IOException) {
+            throw error
+        } catch (error: Exception) {
+            throw IOException("Resposta inválida do XGrid: JSON de ações inválido", error)
+        }
+        return (0 until actions.length()).mapIndexed { index, itemIndex ->
+            val action = actions.opt(itemIndex) as? JSONObject
+                ?: throw IOException("Resposta inválida do XGrid: ação na posição $index inválida")
+            action.toMap()
+        }
+    }
+
+    /** Obtém o ANDROID_ID por meio do mesmo utilitário usado pela API de licenças. */
+    private fun getDeviceHardwareId(): String {
+        val context = applicationContext
+            ?: throw IOException("Este endpoint exige XGrid criado com um Context do dispositivo")
+        return try {
+            LicenseManager.androidHardwareId(context)
+        } catch (error: Exception) {
+            throw IOException("Não foi possível obter o identificador do dispositivo", error)
+        }
+    }
+
+    private fun JSONObject.toMap(): Map<String, Any?> {
+        val jsonObject = this
+        return buildMap {
+            val keys = jsonObject.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                put(key, normalizeJson(jsonObject.get(key)))
+            }
+        }
+    }
+
+    private fun normalizeJson(value: Any?): Any? = when (value) {
+        is JSONObject -> value.toMap()
+        is JSONArray -> (0 until value.length()).map { normalizeJson(value.get(it)) }
+        JSONObject.NULL -> null
+        else -> value
+    }
+
     private fun validateBaseUrl(url: String) {
         require(url.isNotBlank()) { "A URL base do XGrid não pode ser vazia" }
         val parsed = runCatching { java.net.URI(url).toURL() }.getOrElse {
@@ -237,6 +345,24 @@ private interface XGridService {
 
     @POST("api/xscan/keepalive")
     suspend fun keepAlive(
+        @Header("Authorization") bearerToken: String,
+        @Body payload: okhttp3.RequestBody
+    ): Response<ResponseBody>
+
+    @POST("api/objects/get_objects_by_epcs")
+    suspend fun getObjectsByEpcs(
+        @Header("Authorization") bearerToken: String,
+        @Body epcs: okhttp3.RequestBody
+    ): Response<ResponseBody>
+
+    @GET("api/xscan/actions")
+    suspend fun getXscanActions(
+        @Header("Authorization") bearerToken: String,
+        @retrofit2.http.Query("hardwareId") hardwareId: String
+    ): Response<ResponseBody>
+
+    @POST("api/xscan/actions/execute")
+    suspend fun executeXscanAction(
         @Header("Authorization") bearerToken: String,
         @Body payload: okhttp3.RequestBody
     ): Response<ResponseBody>

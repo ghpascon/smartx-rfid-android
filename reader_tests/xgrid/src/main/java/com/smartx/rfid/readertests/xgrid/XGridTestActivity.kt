@@ -7,7 +7,9 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
@@ -33,7 +35,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** Ferramenta manual para testar autenticação e keepalive do XGrid. */
+/** Ferramenta manual para testar autenticação, keepalive e endpoints de objetos/ações do XGrid. */
 class XGridTestActivity : Activity() {
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var urlInput: EditText
@@ -43,6 +45,12 @@ class XGridTestActivity : Activity() {
     private lateinit var loginButton: Button
     private lateinit var connectionTestButton: Button
     private lateinit var keepAliveButton: Button
+    private lateinit var objectsButton: Button
+    private lateinit var actionsButton: Button
+    private lateinit var executeActionButton: Button
+    private lateinit var epcsInput: EditText
+    private lateinit var actionIdInput: EditText
+    private lateinit var tagsInput: EditText
     private lateinit var logs: TextView
     private lateinit var logsScroll: ScrollView
     private var xgrid: XGrid? = null
@@ -88,7 +96,7 @@ class XGridTestActivity : Activity() {
         hero.addView(label("XGrid Lab", 29, Color.WHITE, true).apply {
             setPadding(0, dp(7), 0, dp(4))
         })
-        hero.addView(label("Login e envio de keepalive com payload de diagnóstico RFID.", 14, Color.rgb(220, 230, 238), false))
+        hero.addView(label("Login, consulta de objetos e teste das ações XScan.", 14, Color.rgb(220, 230, 238), false))
         content.addView(hero, matchWidth())
 
         content.addView(sectionTitle("01  ·  Conexão e login"))
@@ -102,7 +110,9 @@ class XGridTestActivity : Activity() {
         usernameInput = editField("Usuário XGrid", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
         loginCard.addView(usernameInput, marginTop(6))
         loginCard.addView(fieldLabel("SENHA").apply { setPadding(0, dp(14), 0, dp(0)) })
-        passwordInput = editField("Senha XGrid", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        passwordInput = editField("Senha XGrid", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD).apply {
+            transformationMethod = PasswordTransformationMethod.getInstance()
+        }
         loginCard.addView(passwordInput, marginTop(6))
         healthButton = secondaryButton("Verificar serviço (/health)", ::testHealth)
         loginCard.addView(healthButton, marginTop(14))
@@ -118,18 +128,80 @@ class XGridTestActivity : Activity() {
         loginCard.addView(keepAliveButton, marginTop(8))
         content.addView(loginCard, matchWidth())
 
-        content.addView(sectionTitle("02  ·  Log de execução"))
+        content.addView(sectionTitle("02  ·  Rotas XScan e objetos"))
+        val endpointsCard = card()
+        endpointsCard.addView(fieldLabel("EPCS PARA BUSCA (SEPARADOS POR LINHA OU VÍRGULA)"))
+        epcsInput = multiLineEditField(
+            "Um EPC por linha",
+            "000000000000000000000001\n000000000000000000000002",
+            minLines = 2,
+            maxLines = 4
+        )
+        endpointsCard.addView(epcsInput, marginTop(6))
+        objectsButton = secondaryButton("Buscar objetos (/api/objects/get_objects_by_epcs)", ::getObjectsByEpcs).apply {
+            isEnabled = false
+        }
+        endpointsCard.addView(objectsButton, marginTop(10))
+        actionsButton = secondaryButton("Listar ações (/api/xscan/actions)", ::getXscanActions).apply {
+            isEnabled = false
+        }
+        endpointsCard.addView(actionsButton, marginTop(8))
+        endpointsCard.addView(fieldLabel("ID DA AÇÃO").apply { setPadding(0, dp(14), 0, 0) })
+        actionIdInput = editField("Ex.: 12", InputType.TYPE_CLASS_NUMBER).apply { setText("12") }
+        endpointsCard.addView(actionIdInput, marginTop(6))
+        endpointsCard.addView(fieldLabel("TAGS EM JSON (ARRAY DE OBJETOS)").apply {
+            setPadding(0, dp(14), 0, 0)
+        })
+        tagsInput = multiLineEditField(
+            "Cole um array JSON com as tags",
+            """[
+  {
+    "epc": "000000000000000000000001",
+    "tid": "e28000000000000000000001",
+    "antenna": 1,
+    "rssi": -45.2,
+    "timestamp": "2026-12-22T14:44:19.263Z",
+    "count": 1
+  }
+]""",
+            minLines = 7,
+            maxLines = 12
+        )
+        endpointsCard.addView(tagsInput, marginTop(6))
+        executeActionButton = secondaryButton("Executar ação (/api/xscan/actions/execute)", ::executeXscanAction).apply {
+            isEnabled = false
+        }
+        endpointsCard.addView(executeActionButton, marginTop(10))
+        content.addView(endpointsCard, matchWidth())
+
+        content.addView(sectionTitle("03  ·  Log de execução"))
         val logCard = card()
         logCard.addView(label("EVENTOS DE REDE E AUTENTICAÇÃO", 11, MUTED, true))
+        logCard.addView(label("Deslize dentro da área para percorrer o histórico.", 11, MUTED, false).apply {
+            setPadding(0, dp(4), 0, 0)
+        })
         logsScroll = ScrollView(this).apply {
             isFillViewport = true
+            isVerticalScrollBarEnabled = true
+            isSmoothScrollingEnabled = true
+            scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
             setPadding(dp(12), dp(11), dp(12), dp(11))
             background = rounded(Color.rgb(247, 249, 251), 12, BORDER)
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                        view.parent.requestDisallowInterceptTouchEvent(true)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                        view.parent.requestDisallowInterceptTouchEvent(false)
+                }
+                false
+            }
         }
         logs = label("", 12, INK, false).apply {
             typeface = Typeface.MONOSPACE
             gravity = Gravity.TOP or Gravity.START
-            setTextIsSelectable(true)
+            // Deixa os gestos de toque para o ScrollView interno, sem ativar seleção de texto.
+            setTextIsSelectable(false)
             setLineSpacing(dp(2).toFloat(), 1f)
         }
         logsScroll.addView(logs, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -140,7 +212,7 @@ class XGridTestActivity : Activity() {
         content.addView(logCard, matchWidth())
 
         content.addView(label(
-            "O app envia para /api/xscan/keepalive um payload de teste semelhante ao XSCAN. As informações do leitor e da configuração são dados fixos de demonstração; somente hardwareId é obtido do dispositivo.",
+            "As três rotas novas usam o hardwareId real deste dispositivo. Faça login antes de consultá-las ou executar uma ação.",
             12,
             MUTED,
             false
@@ -163,7 +235,7 @@ class XGridTestActivity : Activity() {
         sessionAuthenticated = false
         appendLog("Iniciando login em $baseUrl/api/auth/login")
         val client = try {
-            XGrid(baseUrl, username, password)
+            XGrid(applicationContext, baseUrl, username, password)
         } catch (error: Exception) {
             setBusy(false)
             appendLog("URL inválida: ${error.message}")
@@ -270,6 +342,98 @@ class XGridTestActivity : Activity() {
         }
     }
 
+    /** Consulta objetos usando os EPCs digitados na tela e registra a lista retornada. */
+    private fun getObjectsByEpcs() {
+        val client = authenticatedClient() ?: return
+        val epcs = epcsInput.text.toString()
+            .split(Regex("[,\\s]+"))
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+        if (epcs.isEmpty()) {
+            appendLog("Informe ao menos um EPC para consultar objetos.")
+            return
+        }
+        setBusy(true)
+        appendLog("Consultando /api/objects/get_objects_by_epcs com ${epcs.size} EPC(s)")
+        activityScope.launch {
+            try {
+                val objects = client.getObjectsByEpcs(epcs)
+                val json = JSONArray().apply { objects.forEach { put(JSONObject(it)) } }
+                appendLog("Objetos encontrados (${objects.size}):\n${json.toString(2)}")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                appendLog("Falha na busca de objetos: ${error.message ?: error::class.java.simpleName}")
+            } finally {
+                setBusy(false)
+            }
+        }
+    }
+
+    /** Lista as ações XScan disponíveis para o hardwareId real do aparelho. */
+    private fun getXscanActions() {
+        val client = authenticatedClient() ?: return
+        setBusy(true)
+        appendLog("Consultando ações em /api/xscan/actions para este dispositivo")
+        activityScope.launch {
+            try {
+                val actions = client.getXscanActions()
+                val json = JSONArray().apply { actions.forEach { put(JSONObject(it)) } }
+                appendLog("Ações disponíveis (${actions.size}):\n${json.toString(2)}")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                appendLog("Falha ao listar ações: ${error.message ?: error::class.java.simpleName}")
+            } finally {
+                setBusy(false)
+            }
+        }
+    }
+
+    /** Executa a ação informada com o array JSON de tags editado na tela. */
+    private fun executeXscanAction() {
+        val client = authenticatedClient() ?: return
+        val actionId = actionIdInput.text.toString().toIntOrNull()
+        if (actionId == null) {
+            appendLog("Informe um ID numérico para a ação.")
+            return
+        }
+        val tags = try {
+            val array = JSONArray(tagsInput.text.toString())
+            (0 until array.length()).map { index ->
+                array.opt(index) as? JSONObject
+                    ?: throw IllegalArgumentException("O item na posição $index não é um objeto JSON")
+            }
+        } catch (error: Exception) {
+            appendLog("JSON de tags inválido: ${error.message ?: error::class.java.simpleName}")
+            return
+        }
+        setBusy(true)
+        appendLog("Executando ação $actionId com ${tags.size} tag(s) em /api/xscan/actions/execute")
+        activityScope.launch {
+            try {
+                val response = client.executeXscanAction(actionId, tags)
+                appendLog("Ação executada: ${response.ifBlank { "(resposta vazia)" }}")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                appendLog("Falha ao executar ação: ${error.message ?: error::class.java.simpleName}")
+            } finally {
+                setBusy(false)
+            }
+        }
+    }
+
+    /** Retorna o cliente somente quando a sessão estiver autenticada e o token continuar válido. */
+    private fun authenticatedClient(): XGrid? {
+        val client = xgrid
+        if (client == null || !sessionAuthenticated || !client.isAuthenticated()) {
+            appendLog("Sem sessão válida. Faça login novamente.")
+            return null
+        }
+        return client
+    }
+
     private fun buildTestPayload(): JSONObject {
         // Usa o mesmo ANDROID_ID original fornecido pelo LicenseManager, sem hash.
         val hardwareId = LicenseManager.androidHardwareId(applicationContext)
@@ -357,6 +521,10 @@ class XGridTestActivity : Activity() {
         loginButton.isEnabled = !busy
         connectionTestButton.isEnabled = !busy && sessionAuthenticated
         keepAliveButton.isEnabled = !busy && sessionAuthenticated && xgrid?.isAuthenticated() == true
+        val canCallApi = !busy && sessionAuthenticated && xgrid?.isAuthenticated() == true
+        objectsButton.isEnabled = canCallApi
+        actionsButton.isEnabled = canCallApi
+        executeActionButton.isEnabled = canCallApi
         loginButton.text = if (busy) "Processando…" else "Entrar e enviar payload de teste"
     }
 
@@ -389,6 +557,27 @@ class XGridTestActivity : Activity() {
         inputType = inputTypeValue
         setSingleLine(true)
         textSize = 14f
+        setTextColor(INK)
+        setHintTextColor(MUTED)
+        setPadding(dp(13), dp(11), dp(13), dp(11))
+        background = rounded(Color.rgb(247, 249, 251), 12, BORDER)
+    }
+
+    private fun multiLineEditField(
+        hintText: String,
+        initialText: String,
+        minLines: Int,
+        maxLines: Int
+    ) = EditText(this).apply {
+        hint = hintText
+        setText(initialText)
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        setSingleLine(false)
+        setMinLines(minLines)
+        setMaxLines(maxLines)
+        gravity = Gravity.TOP or Gravity.START
+        textSize = 13f
         setTextColor(INK)
         setHintTextColor(MUTED)
         setPadding(dp(13), dp(11), dp(13), dp(11))

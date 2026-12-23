@@ -22,6 +22,7 @@ import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
+import retrofit2.http.Query
 
 /**
  * Cliente autenticado da API XGrid.
@@ -147,6 +148,50 @@ class XGrid @JvmOverloads constructor(
         return service.executeXscanAction(
             bearerHeader(token),
             payload.toString().toRequestBody(JSON_MEDIA_TYPE)
+        ).readBody()
+    }
+
+    /** Lista inventários atribuídos ao usuário; por padrão retorna os abertos, até 50 itens. */
+    suspend fun getMyInventories(
+        includeCompleted: Boolean = false,
+        limit: Int = 50,
+        offset: Int = 0
+    ): Map<String, Any?> {
+        require(limit in 1..200) { "O limite de inventários deve estar entre 1 e 200" }
+        require(offset >= 0) { "O offset não pode ser negativo" }
+        val responseBody = service.getMyInventories(
+            bearerHeader(ensureValidToken()), includeCompleted, limit, offset
+        ).readBody()
+        return parseInventoryResponse(responseBody, "lista de inventários")
+    }
+
+    /** Exporta um inventário; por padrão inclui somente tags esperadas ainda não encontradas. */
+    suspend fun exportInventory(
+        id: Int,
+        includeExpected: Boolean = true,
+        onlyNotFound: Boolean = true,
+        includeObjects: Boolean = false,
+        includeResults: Boolean = false,
+        limit: Int = 50_000,
+        offset: Int = 0
+    ): Map<String, Any?> {
+        require(id > 0) { "O ID do inventário deve ser maior que zero" }
+        require(limit in 1..50_000) { "O limite deve estar entre 1 e 50.000" }
+        require(offset >= 0) { "O offset não pode ser negativo" }
+        val responseBody = service.exportInventory(
+            bearerHeader(ensureValidToken()), id, includeExpected, onlyNotFound,
+            includeObjects, includeResults, limit, offset
+        ).readBody()
+        return parseInventoryResponse(responseBody, "exportação do inventário")
+    }
+
+    /** Envia uma única vez a lista completa de EPCs lidos; lista vazia também finaliza a coleta. */
+    suspend fun submitInventoryReadings(id: Int, epcs: List<String>): String {
+        require(id > 0) { "O ID do inventário deve ser maior que zero" }
+        require(epcs.size <= 50_000) { "A lista aceita no máximo 50.000 EPCs" }
+        val payload = JSONObject().put("epcs", JSONArray(epcs))
+        return service.submitInventoryReadings(
+            bearerHeader(ensureValidToken()), id, payload.toString().toRequestBody(JSON_MEDIA_TYPE)
         ).readBody()
     }
 
@@ -282,6 +327,15 @@ class XGrid @JvmOverloads constructor(
         }
     }
 
+    private fun parseInventoryResponse(responseBody: String, description: String): Map<String, Any?> {
+        val response = try {
+            JSONObject(responseBody)
+        } catch (error: Exception) {
+            throw IOException("Resposta inválida do XGrid: $description em JSON inválido", error)
+        }
+        return response.toMap()
+    }
+
     /** Obtém o ANDROID_ID por meio do mesmo utilitário usado pela API de licenças. */
     private fun getDeviceHardwareId(): String {
         val context = applicationContext
@@ -364,6 +418,33 @@ private interface XGridService {
     @POST("api/xscan/actions/execute")
     suspend fun executeXscanAction(
         @Header("Authorization") bearerToken: String,
+        @Body payload: okhttp3.RequestBody
+    ): Response<ResponseBody>
+
+    @GET("api/inventories/my_inventories")
+    suspend fun getMyInventories(
+        @Header("Authorization") bearerToken: String,
+        @Query("include_completed") includeCompleted: Boolean,
+        @Query("limit") limit: Int,
+        @Query("offset") offset: Int
+    ): Response<ResponseBody>
+
+    @GET("api/inventories/export/{id}")
+    suspend fun exportInventory(
+        @Header("Authorization") bearerToken: String,
+        @retrofit2.http.Path("id") id: Int,
+        @Query("include_expected") includeExpected: Boolean,
+        @Query("only_not_found") onlyNotFound: Boolean,
+        @Query("include_objects") includeObjects: Boolean,
+        @Query("include_results") includeResults: Boolean,
+        @Query("limit") limit: Int,
+        @Query("offset") offset: Int
+    ): Response<ResponseBody>
+
+    @POST("api/inventories/{id}/readings")
+    suspend fun submitInventoryReadings(
+        @Header("Authorization") bearerToken: String,
+        @retrofit2.http.Path("id") id: Int,
         @Body payload: okhttp3.RequestBody
     ): Response<ResponseBody>
 }

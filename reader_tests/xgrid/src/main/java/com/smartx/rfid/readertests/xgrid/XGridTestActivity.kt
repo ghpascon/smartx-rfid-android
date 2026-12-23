@@ -51,6 +51,10 @@ class XGridTestActivity : Activity() {
     private lateinit var epcsInput: EditText
     private lateinit var actionIdInput: EditText
     private lateinit var tagsInput: EditText
+    private lateinit var inventoryIdInput: EditText
+    private lateinit var inventoriesButton: Button
+    private lateinit var exportInventoryButton: Button
+    private lateinit var submitReadingsButton: Button
     private lateinit var logs: TextView
     private lateinit var logsScroll: ScrollView
     private var xgrid: XGrid? = null
@@ -174,7 +178,29 @@ class XGridTestActivity : Activity() {
         endpointsCard.addView(executeActionButton, marginTop(10))
         content.addView(endpointsCard, matchWidth())
 
-        content.addView(sectionTitle("03  ·  Log de execução"))
+        content.addView(sectionTitle("03  ·  Inventários RFID"))
+        val inventoryCard = card()
+        inventoryCard.addView(fieldLabel("ID DO INVENTÁRIO (EXPORTAR / ENVIAR)"))
+        inventoryIdInput = editField("Ex.: 81", InputType.TYPE_CLASS_NUMBER)
+        inventoryCard.addView(inventoryIdInput, marginTop(6))
+        inventoriesButton = secondaryButton("Listar meus inventários", ::getMyInventories).apply {
+            isEnabled = false
+        }
+        inventoryCard.addView(inventoriesButton, marginTop(10))
+        exportInventoryButton = secondaryButton("Exportar tags esperadas", ::exportInventory).apply {
+            isEnabled = false
+        }
+        inventoryCard.addView(exportInventoryButton, marginTop(8))
+        submitReadingsButton = secondaryButton("Enviar lista completa de EPCs", ::submitInventoryReadings).apply {
+            isEnabled = false
+        }
+        inventoryCard.addView(submitReadingsButton, marginTop(8))
+        inventoryCard.addView(label("O envio encerra a coleta; use os EPCs acima e envie a lista completa, inclusive vazia.", 12, MUTED, false).apply {
+            setPadding(0, dp(9), 0, 0)
+        })
+        content.addView(inventoryCard, matchWidth())
+
+        content.addView(sectionTitle("04  ·  Log de execução"))
         val logCard = card()
         logCard.addView(label("EVENTOS DE REDE E AUTENTICAÇÃO", 11, MUTED, true))
         logCard.addView(label("Deslize dentro da área para percorrer o histórico.", 11, MUTED, false).apply {
@@ -424,6 +450,47 @@ class XGridTestActivity : Activity() {
         }
     }
 
+    /** Demonstra a consulta paginada dos inventários atribuídos ao usuário. */
+    private fun getMyInventories() = runInventoryCall("Listando /api/inventories/my_inventories") { client ->
+        JSONObject(client.getMyInventories()).toString(2)
+    }
+
+    /** Demonstra a exportação padrão, com tags esperadas ainda não encontradas. */
+    private fun exportInventory() = runInventoryCall("Exportando /api/inventories/export/{id}") { client ->
+        JSONObject(client.exportInventory(inventoryId())).toString(2)
+    }
+
+    /** Envia a lista completa (inclusive vazia) e finaliza a coleta do inventário. */
+    private fun submitInventoryReadings() = runInventoryCall("Enviando EPCs para /api/inventories/{id}/readings") { client ->
+        val epcs = epcsInput.text.toString().split(Regex("[,\\s]+")).filter(String::isNotBlank)
+        client.submitInventoryReadings(inventoryId(), epcs)
+    }
+
+    private fun runInventoryCall(label: String, request: suspend (XGrid) -> String) {
+        val client = authenticatedClient() ?: return
+        val id = runCatching { inventoryId() }.getOrNull()
+        if (label.contains("{id}") && id == null) {
+            appendLog("Informe um ID numérico de inventário maior que zero.")
+            return
+        }
+        setBusy(true)
+        appendLog(label)
+        activityScope.launch {
+            try {
+                appendLog(request(client).ifBlank { "Resposta vazia" })
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                appendLog("Falha na rota de inventários: ${error.message ?: error::class.java.simpleName}")
+            } finally {
+                setBusy(false)
+            }
+        }
+    }
+
+    private fun inventoryId(): Int = inventoryIdInput.text.toString().toIntOrNull()
+        ?.takeIf { it > 0 } ?: throw IllegalArgumentException("ID inválido")
+
     /** Retorna o cliente somente quando a sessão estiver autenticada e o token continuar válido. */
     private fun authenticatedClient(): XGrid? {
         val client = xgrid
@@ -525,6 +592,9 @@ class XGridTestActivity : Activity() {
         objectsButton.isEnabled = canCallApi
         actionsButton.isEnabled = canCallApi
         executeActionButton.isEnabled = canCallApi
+        inventoriesButton.isEnabled = canCallApi
+        exportInventoryButton.isEnabled = canCallApi
+        submitReadingsButton.isEnabled = canCallApi
         loginButton.text = if (busy) "Processando…" else "Entrar e enviar payload de teste"
     }
 
